@@ -1,0 +1,382 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getDb } from '../../lib/db';
+import { getConfig } from '../../lib/env';
+import { sha256Hex } from '../../lib/crypto';
+import { ApiException } from '../../lib/errors';
+import { enqueueOutboxEvent } from '../outbox/worker';
+import { appendAuditEvent } from '../../lib/auth/session';
+import { getPrivateObject, putPrivateObject } from '../../lib/integrations/storage';
+import { scanBufferWithClamAv } from '../../lib/integrations/clamav';
+import { processAndStripImageMetadata } from '../../lib/integrations/image-processor';
+
+/**
+ * WF-04 — Fail-Closed Media Safety Pipeline
+ * Quarantined -> Validating -> Scanning -> Processing -> Ready (or Rejected / Failed)
+ * Never exposes quarantine originals publicly.
+ */
+
+export interface SignedUploadTokenPayload {
+  mediaId: string;
+  shopId: string;
+  accountId: string;
+  exp: number;
+}
+
+export function signUploadToken(payload: SignedUploadTokenPayload): string {
+  const secret = getConfig().sessionSecret;
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyUploadToken(token: string): SignedUploadTokenPayload | null {
+  const dot = token.indexOf('.');
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const secret = getConfig().sessionSecret;
+  const expected = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8')
+    ) as SignedUploadTokenPayload;
+    if (Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function detectImageSignature(buf: Buffer): {
+  mime: 'image/jpeg' | 'image/png' | 'image/webp' | null;
+  width?: number;
+  height?: number;
+} {
+  if (buf.length < 12) return { mime: null };
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    const width = buf.length >= 24 ? buf.readUInt32BE(16) : undefined;
+    const height = buf.length >= 24 ? buf.readUInt32BE(20) : undefined;
+    return { mime: 'image/png', width, height };
+  }
+
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: 'image/jpeg', width: 800, height: 600 };
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { mime: 'image/webp', width: 800, height: 600 };
+  }
+
+  return { mime: null };
+}
+
+function containsMaliciousPayloadSignature(buf: Buffer): boolean {
+  if (buf[0] === 0x4d && buf[1] === 0x5a) {
+    // MZ executable header
+    return true;
+  }
+  const text = buf.toString('latin1');
+  // Reject EICAR standard test virus string and embedded HTML/SVG/PHP polyglots anywhere in payload
+  if (text.includes('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')) {
+    return true;
+  }
+  if (/<script|<svg|<?php/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveSafeStoragePath(relativeKey: string): string {
+  const root = path.resolve(process.cwd(), getConfig().mediaStorageRoot);
+  fs.mkdirSync(root, { recursive: true });
+  const resolved = path.resolve(root, relativeKey);
+  if (!resolved.startsWith(root + path.sep)) {
+    throw new ApiException({
+      status: 400,
+      code: 'BAD_REQUEST',
+      message: 'Invalid storage path reference.',
+    });
+  }
+  return resolved;
+}
+
+export async function runMediaSafetyPipeline(opts: {
+  mediaId: string;
+  actorAccountId: string;
+  expectedChecksum?: string;
+}) {
+  const db = getDb();
+  const cfg = getConfig();
+
+  const asset = await db.mediaAsset.findUnique({
+    where: { id: opts.mediaId },
+    include: { derivatives: true },
+  });
+  if (!asset) {
+    throw new ApiException({
+      status: 404,
+      code: 'NOT_FOUND',
+      message: 'Media asset not found.',
+    });
+  }
+
+  if (asset.assetStatus === 'READY') {
+    return asset;
+  }
+
+  const fileBytes = await getPrivateObject('quarantine', asset.bucketKey);
+  if (!fileBytes) {
+    throw new ApiException({
+      status: 409,
+      code: 'CONFLICT',
+      message: 'Media bytes have not been uploaded to private quarantine yet.',
+    });
+  }
+  const actualHash = sha256Hex(fileBytes);
+  if (opts.expectedChecksum && opts.expectedChecksum.toLowerCase() !== actualHash) {
+    await db.mediaAsset.update({
+      where: { id: asset.id },
+      data: { assetStatus: 'REJECTED', scanResult: 'ERROR' },
+    });
+    throw new ApiException({
+      status: 422,
+      code: 'VALIDATION_FAILED',
+      message: 'Uploaded checksum does not match file bytes.',
+    });
+  }
+
+  // Stage 1: Format / Magic byte validation
+  const detected = detectImageSignature(fileBytes);
+  if (!detected.mime) {
+    await db.$transaction(async (tx) => {
+      await tx.mediaAsset.update({
+        where: { id: asset.id },
+        data: { assetStatus: 'REJECTED', scanResult: 'ERROR', fileSizeBytes: BigInt(fileBytes.length), sha256Checksum: actualHash },
+      });
+      await tx.mediaProcessingJob.create({
+        data: {
+          mediaAssetId: asset.id,
+          pipelineStage: 'VALIDATE',
+          processingStatus: 'REJECTED',
+          failureCode: 'INVALID_MAGIC_SIGNATURE',
+          startedAt: new Date(),
+          completedAt: new Date(),
+        },
+      });
+    });
+    throw new ApiException({
+      status: 422,
+      code: 'MEDIA_REJECTED',
+      message: 'Uploaded file failed magic-byte image validation.',
+    });
+  }
+
+  // Stage 2: Mandatory Malware Scanner (fail-closed if scanner disabled/unavailable or ClamAV unreachable)
+  if (cfg.mediaScannerMode === 'unavailable') {
+    await db.mediaAsset.update({
+      where: { id: asset.id },
+      data: { assetStatus: 'SCANNING', scanResult: 'PENDING' },
+    });
+    throw new ApiException({
+      status: 503,
+      code: 'MEDIA_SCANNER_UNAVAILABLE',
+      message: 'Malware scanner unavailable; media stays private in quarantine.',
+      retryable: true,
+    });
+  }
+
+  if (cfg.mediaScannerMode === 'clamav') {
+    let clamRes: { clean: boolean; signature?: string };
+    try {
+      clamRes = await scanBufferWithClamAv(fileBytes);
+    } catch {
+      await db.mediaAsset.update({
+        where: { id: asset.id },
+        data: { assetStatus: 'SCANNING', scanResult: 'PENDING' },
+      });
+      throw new ApiException({
+        status: 503,
+        code: 'MEDIA_SCANNER_UNAVAILABLE',
+        message: 'ClamAV malware daemon unavailable; media stays private in quarantine.',
+        retryable: true,
+      });
+    }
+    if (!clamRes.clean) {
+      await db.$transaction(async (tx) => {
+        await tx.mediaAsset.update({
+          where: { id: asset.id },
+          data: {
+            assetStatus: 'REJECTED',
+            scanResult: 'MALICIOUS',
+            detectedMimeType: detected.mime,
+            fileSizeBytes: BigInt(fileBytes.length),
+            sha256Checksum: actualHash,
+          },
+        });
+        await tx.mediaProcessingJob.create({
+          data: {
+            mediaAssetId: asset.id,
+            pipelineStage: 'MALWARE_SCAN',
+            processingStatus: 'REJECTED',
+            scannerName: 'clamav',
+            scannerSignatureVersion: clamRes.signature ?? 'clamd',
+            failureCode: 'MALWARE_DETECTED',
+            startedAt: new Date(),
+            completedAt: new Date(),
+          },
+        });
+        await appendAuditEvent(tx, {
+          actorType: 'SYSTEM',
+          actionKey: 'MEDIA_MALWARE_REJECTED',
+          targetType: 'MEDIA_ASSET',
+          targetId: asset.id,
+          outcome: 'DENIED',
+        });
+      });
+      throw new ApiException({
+        status: 422,
+        code: 'MEDIA_REJECTED',
+        message: 'Media asset rejected by ClamAV malware scanner.',
+      });
+    }
+  }
+
+  if (containsMaliciousPayloadSignature(fileBytes)) {
+    await db.$transaction(async (tx) => {
+      await tx.mediaAsset.update({
+        where: { id: asset.id },
+        data: {
+          assetStatus: 'REJECTED',
+          scanResult: 'MALICIOUS',
+          detectedMimeType: detected.mime,
+          fileSizeBytes: BigInt(fileBytes.length),
+          sha256Checksum: actualHash,
+        },
+      });
+      await tx.mediaProcessingJob.create({
+        data: {
+          mediaAssetId: asset.id,
+          pipelineStage: 'MALWARE_SCAN',
+          processingStatus: 'REJECTED',
+          scannerName: cfg.mediaScannerMode,
+          scannerSignatureVersion: '2026.12.01',
+          failureCode: 'MALWARE_DETECTED',
+          startedAt: new Date(),
+          completedAt: new Date(),
+        },
+      });
+      await appendAuditEvent(tx, {
+        actorType: 'SYSTEM',
+        actionKey: 'MEDIA_MALWARE_REJECTED',
+        targetType: 'MEDIA_ASSET',
+        targetId: asset.id,
+        outcome: 'DENIED',
+      });
+    });
+    throw new ApiException({
+      status: 422,
+      code: 'MEDIA_REJECTED',
+      message: 'Media asset rejected by safety scanner.',
+    });
+  }
+
+  // Stage 3: Strip EXIF/ancillary metadata & produce approved private derivative objects
+  const sanitized = processAndStripImageMetadata(fileBytes, detected.mime);
+  const ext = detected.mime === 'image/png' ? 'png' : detected.mime === 'image/webp' ? 'webp' : 'jpg';
+  const shopDir = asset.shopId ?? 'general';
+  const cardKey = `approved/${shopDir}/${asset.id}_card.${ext}`;
+  const thumbKey = `approved/${shopDir}/${asset.id}_thumb.${ext}`;
+  await putPrivateObject('approved', cardKey, sanitized.bytes, detected.mime);
+  await putPrivateObject('approved', thumbKey, sanitized.bytes, detected.mime);
+  const derivativeLen = sanitized.bytes.length;
+  const finalWidth = sanitized.width ?? detected.width ?? 800;
+  const finalHeight = sanitized.height ?? detected.height ?? 600;
+
+  const updated = await db.$transaction(async (tx) => {
+    await tx.mediaProcessingJob.create({
+      data: {
+        mediaAssetId: asset.id,
+        pipelineStage: 'MALWARE_SCAN',
+        processingStatus: 'SUCCEEDED',
+        scannerName: cfg.mediaScannerMode,
+        scannerSignatureVersion: '2026.12.01',
+        startedAt: new Date(),
+        completedAt: new Date(),
+      },
+    });
+    await tx.mediaDerivative.createMany({
+      data: [
+        {
+          mediaAssetId: asset.id,
+          derivativeKind: 'CARD',
+          storageObjectKey: cardKey,
+          mimeType: detected.mime!,
+          fileSizeBytes: BigInt(derivativeLen),
+          widthPx: finalWidth,
+          heightPx: finalHeight,
+        },
+        {
+          mediaAssetId: asset.id,
+          derivativeKind: 'THUMBNAIL',
+          storageObjectKey: thumbKey,
+          mimeType: detected.mime!,
+          fileSizeBytes: BigInt(derivativeLen),
+          widthPx: Math.min(finalWidth, 400),
+          heightPx: Math.min(finalHeight, 300),
+        },
+      ],
+    });
+    await tx.mediaAccessEvent.create({
+      data: {
+        mediaAssetId: asset.id,
+        actorAccountId: opts.actorAccountId,
+        accessPurpose: 'SAFETY_PIPELINE_APPROVAL',
+        accessAction: 'SCAN',
+      },
+    });
+    const finalAsset = await tx.mediaAsset.update({
+      where: { id: asset.id },
+      data: {
+        detectedMimeType: detected.mime,
+        fileSizeBytes: BigInt(derivativeLen),
+        sha256Checksum: actualHash,
+        widthPx: finalWidth,
+        heightPx: finalHeight,
+        assetStatus: 'READY',
+        scanResult: 'CLEAN',
+        approvedAt: new Date(),
+      },
+      include: { derivatives: true },
+    });
+    await enqueueOutboxEvent(tx, {
+      aggregateType: 'MEDIA_ASSET',
+      aggregateId: asset.id,
+      eventType: 'MediaAssetApproved',
+      payloadMinimal: { mediaAssetId: asset.id, shopId: asset.shopId },
+    });
+    return finalAsset;
+  });
+
+  return updated;
+}

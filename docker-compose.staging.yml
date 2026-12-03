@@ -1,0 +1,138 @@
+# ==============================================================================
+# DIU Marketplace — Reproducible PostgreSQL 16+ Staging Environment
+# Brings up PostgreSQL 16, Redis 7, MinIO (S3-compatible), Mailpit (SMTP),
+# plus optional ClamAV (--profile clamav) and App/Outbox Worker (--profile app).
+# ==============================================================================
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: diu-staging-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-diu_staging}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-diu_staging_password}
+      POSTGRES_DB: ${POSTGRES_DB:-diu_marketplace_staging}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - diu_staging_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-diu_staging} -d ${POSTGRES_DB:-diu_marketplace_staging}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: diu-staging-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  s3:
+    image: chrislusf/seaweedfs:latest
+    container_name: diu-staging-s3
+    restart: unless-stopped
+    environment:
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-diu_staging_minio}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-diu_staging_minio_secret_key}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        cat >/tmp/s3.json <<EOF
+        {"identities":[{"name":"diu_staging","credentials":[{"accessKey":"$${S3_ACCESS_KEY_ID}","secretKey":"$${S3_SECRET_ACCESS_KEY}"}],"actions":["Admin","Read","List","Tagging","Write"]}]}
+        EOF
+        exec weed server -dir=/data -filer -s3 -s3.port=9000 -s3.config=/tmp/s3.json -s3.allowEmptyFolder=true
+    ports:
+      - "${S3_API_PORT:-9000}:9000"
+      - "${S3_MASTER_PORT:-9333}:9333"
+    volumes:
+      - diu_staging_s3:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9333/cluster/status >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: diu-staging-mailpit
+    restart: unless-stopped
+    ports:
+      - "${SMTP_PORT:-1025}:1025"
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+
+  clamav:
+    image: clamav/clamav:stable
+    container_name: diu-staging-clamav
+    profiles: ["clamav"]
+    restart: unless-stopped
+    ports:
+      - "${CLAMAV_PORT:-3310}:3310"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: diu-staging-app
+    profiles: ["app"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      USE_PGLITE: "false"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-diu_staging}:${POSTGRES_PASSWORD:-diu_staging_password}@postgres:5432/${POSTGRES_DB:-diu_marketplace_staging}?schema=public
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      NEXT_PUBLIC_APP_URL: ${APP_URL:-http://localhost:3000}
+      SESSION_SECRET: ${SESSION_SECRET:-staging-compose-replace-with-random-secret-01}
+      CSRF_SECRET: ${CSRF_SECRET:-staging-compose-replace-with-random-secret-02}
+      REDIS_URL: redis://redis:6379
+      RATE_LIMIT_BACKEND: redis
+      MEDIA_STORAGE_BACKEND: s3
+      S3_ENDPOINT: http://s3:9000
+      S3_BUCKET_QUARANTINE: diu-media-quarantine
+      S3_BUCKET_APPROVED: diu-media-approved
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-diu_staging_minio}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-diu_staging_minio_secret_key}
+      MEDIA_SCANNER_MODE: ${MEDIA_SCANNER_MODE:-local_signature_and_magic_verifier}
+      EMAIL_ADAPTER_MODE: smtp
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: diu-staging-worker
+    profiles: ["app"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["sh", "-c", "while true; do npm run worker:outbox; sleep 15; done"]
+    environment:
+      NODE_ENV: production
+      USE_PGLITE: "false"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-diu_staging}:${POSTGRES_PASSWORD:-diu_staging_password}@postgres:5432/${POSTGRES_DB:-diu_marketplace_staging}?schema=public
+      SESSION_SECRET: ${SESSION_SECRET:-staging-compose-replace-with-random-secret-01}
+      CSRF_SECRET: ${CSRF_SECRET:-staging-compose-replace-with-random-secret-02}
+      EMAIL_ADAPTER_MODE: smtp
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+
+volumes:
+  diu_staging_pgdata:
+  diu_staging_s3:

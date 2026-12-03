@@ -1,0 +1,7 @@
+allowBuilds:
+  '@prisma/client': set this to true or false
+  '@prisma/engines': set this to true or false
+  esbuild: set this to true or false
+  prisma: set this to true or false
+minimumReleaseAgeExclude:
+  - '@next/swc-wasm-nodejs@16.5.0'

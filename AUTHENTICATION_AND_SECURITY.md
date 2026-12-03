@@ -1,0 +1,57 @@
+# DIU Marketplace — Authentication & Security Architecture
+
+## 1. Hybrid Authentication Contract (D-18)
+
+The platform supports both browser-based cookie sessions and native/API Bearer tokens through `src/lib/auth/session.ts`:
+
+1. **Web Cookie Mode (`webCookie`)**:
+   - Sets an `HttpOnly`, `SameSite=Lax`, `Path=/` signed session cookie (`diu_session`, `Secure` when not `http://localhost`/`development`).
+   - Enforces CSRF double-submit / header verification (`X-CSRF-Token` matching cookie/session CSRF secret) on all mutating `POST`/`PATCH`/`PUT`/`DELETE` requests authenticated via cookies.
+2. **Native Bearer Mode (`nativeBearer`)**:
+   - Activated by sending `X-Client-Type: native` on `/api/v1/auth/login` or `/api/v1/auth/register`.
+   - Authenticates requests via `Authorization: Bearer <token>` without requiring browser CSRF cookies.
+3. **Public Routes**:
+   - Anonymous read access is limited strictly to published shops, published products, public categories/tags, approved `READY` media derivatives, `/api/v1/health`, `/api/v1/openapi`, and `POST /api/v1/shops/{shopId}/contact-clicks`.
+
+---
+
+## 2. Password Storage, Sessions & Recovery
+
+- **Hashing (`src/lib/crypto.ts`)**: Passwords are hashed using Node's native `crypto.scryptSync` with random 16-byte salts (`N=16384`, 64-byte derived key) and verified via `crypto.timingSafeEqual`. Plaintext passwords are never persisted or logged.
+- **Session Lifecycle**: Sessions store cryptographic SHA-256 token digests (`local_dev_auth_session.tokenHash`) with explicit expiry timestamps and revocation timestamps (`revokedAt`).
+- **Password Reset**: `POST /api/v1/auth/password-reset/request` generates short-lived hashed reset tokens and never leaks account existence (`202` uniform acknowledgement in public flow; deterministic challenge in dev/outbox). Confirming reset rotates credentials and revokes prior sessions.
+
+---
+
+## 3. Admin RBAC & Mandatory MFA Step-Up
+
+- Every `/api/v1/admin/*` route calls `requireAdmin(req, permissionKey)`.
+- **Strict Rules**:
+  - Account must hold an active `AdminRoleAssignment` matching the required role (`ELIGIBILITY_REVIEWER`, `TRUST_MODERATOR`, `POLICY_ADMIN`, `SUPER_ADMIN`).
+  - Session **must** have `mfaVerified: true` (step-up TOTP verification completed at login or step-up).
+  - Unverified or normal student accounts receive `403 FORBIDDEN` (`MFA_REQUIRED` or `INSUFFICIENT_ROLE`) server-side regardless of client UI state.
+  - Every admin adjudication, moderation action, policy mutation, role grant/revoke, or background job replay writes an append-only `AuditEvent` record (`T46`).
+
+---
+
+## 4. Critical Data & API Security Controls
+
+1. **DTO Projection Allowlists (`GAP-01`)**:
+   - `src/lib/dto/allowlists.ts` and `src/domain/catalogue/projections.ts` explicitly enumerate allowed fields for every public, seller, applicant, and admin response DTO.
+   - `EligibilityReviewNote` and `RestrictedEvidenceReference.storageObjectRef` cannot appear in applicant or public JSON payloads.
+2. **Input Validation (`src/lib/validation/schemas.ts`)**:
+   - All request bodies use Zod `.strict()` schemas, rejecting unknown/disallowed fields such as inventory/stock quantities (`DATA-017` / excluded commerce domain), client-supplied `expiresAt` on invitations (`GAP-06` / `DATA-007`), or residential apartment/unit markers in public shop meetup locations (`DATA-012`).
+   - UUID path parameters are validated via `assertUuid` (rejecting malformed IDs cleanly with `400`).
+3. **Fail-Closed Media Safety (`src/domain/media/pipeline.ts`)**:
+   - Private quarantine uploads validate HMAC capability tokens, enforce maximum byte limits, inspect magic bytes (PNG/JPEG/WebP), check payload signatures (blocking EICAR, embedded `<script>`, `<svg>`, `<?php`, and PE executables), and fail closed (`503 MEDIA_SCANNER_UNAVAILABLE`) when `MEDIA_SCANNER_MODE=unavailable`.
+   - Public asset route `/api/v1/media/{mediaId}/public` serves **only** `READY` sanitized derivative bytes with `X-Content-Type-Options: nosniff`, never raw quarantined originals.
+4. **Abuse, Replay & Secret Guards**:
+   - Sliding-window rate limiting (`src/lib/rate-limit.ts`) on auth, uploads, reports, and contact clicks.
+   - Idempotency key deduplication (`Idempotency-Key` header) on financial-adjacent state transitions (shop creation, moderation actions, appeals, ownership transfers, deletion requests).
+   - `src/lib/env.ts` rejects missing `SESSION_SECRET` / `CSRF_SECRET` (`< 16` chars) when `NODE_ENV=production` rather than falling back to development secrets.
+
+---
+
+## 5. External Auth Integration Boundary
+
+Local password credentials and email confirmation tokens live in isolated adapter models (`local_dev_*`). Before production launch on DIU infrastructure, DIU SSO / OAuth2 institutional verification and institutional SMTP/email relay credentials must replace the local dev adapter under institutional approval.

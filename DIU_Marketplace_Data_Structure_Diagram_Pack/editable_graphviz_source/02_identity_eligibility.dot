@@ -1,0 +1,17 @@
+digraph G { graph [rankdir=TB, bgcolor="white", pad="0.3", nodesep="0.35", ranksep="0.62", splines=polyline, fontname="DejaVu Sans", labelloc=t, label="DIU MARKETPLACE — IDENTITY ELIGIBILITY ERD", fontsize=22]; node [shape=record, style="filled", fillcolor="#F7FAFC", color="#53718A", penwidth=1.2, fontname="DejaVu Sans", fontsize=9, margin="0.08,0.05"]; edge [color="#6D8192", penwidth=1.1, arrowsize=0.65, fontname="DejaVu Sans", fontsize=8];
+account [label="{Account|PK id : UUID\ldisplay_name : VARCHAR(120)\laccount_status : ENUM\lclosed_at : TIMESTAMPTZ}"];
+account_email [label="{AccountEmail|PK id : UUID\lFK account_id : UUID\lemail_original : VARCHAR(254)\lemail_normalized : VARCHAR(254)\lverification_status : ENUM\lis_primary : BOOLEAN\lverified_at : TIMESTAMPTZ}"];
+external_identity_link [label="{ExternalIdentityLink|PK id : UUID\lFK account_id : UUID\lprovider_key : VARCHAR(80)\lprovider_subject : VARCHAR(255)\llinked_at : TIMESTAMPTZ\llast_used_at : TIMESTAMPTZ\lrevoked_at : TIMESTAMPTZ}"];
+eligibility_case [label="{EligibilityCase|PK id : UUID\lFK account_id : UUID\lcase_status : ENUM\lis_current : BOOLEAN\lverification_route : ENUM\lsource_reference : VARCHAR(255)\lopened_at : TIMESTAMPTZ}"];
+eligibility_check [label="{EligibilityCheck|PK id : UUID\lFK eligibility_case_id : UUID\lFK checked_by_account_id : UUID\lcheck_method : ENUM\lcheck_result : ENUM\lsource_checked_at : TIMESTAMPTZ\lsource_result_code : VARCHAR(100)}"];
+eligibility_decision [label="{EligibilityDecision|PK id : UUID\lFK eligibility_case_id : UUID\lFK decided_by_account_id : UUID\ldecision : ENUM\ldecision_reason_code : VARCHAR(80)\ldecision_note_ref : VARCHAR(255)\ldecided_at : TIMESTAMPTZ}"];
+restricted_evidence_reference [label="{RestrictedEvidenceReference|PK id : UUID\lFK eligibility_case_id : UUID\lstorage_object_ref : VARCHAR(500)\levidence_type : VARCHAR(80)\lcontent_hash : CHAR(64)\lreceived_at : TIMESTAMPTZ\lreviewed_at : TIMESTAMPTZ}"];
+eligibility_review_note [label="{EligibilityReviewNote|PK id : UUID\lFK eligibility_case_id : UUID\lFK author_account_id : UUID\lnote_text : TEXT\lredacted_at : TIMESTAMPTZ}"];
+account -> account_email [label="1:N"];
+account -> external_identity_link [label="1:N"];
+account -> eligibility_case [label="1:N"];
+eligibility_case -> eligibility_check [label="1:N"];
+eligibility_case -> eligibility_decision [label="1:N"];
+eligibility_case -> restricted_evidence_reference [label="1:N"];
+eligibility_case -> eligibility_review_note [label="1:N"];
+}

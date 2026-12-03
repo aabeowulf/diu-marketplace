@@ -1,0 +1,22 @@
+digraph G { graph [rankdir=TB, bgcolor="white", pad="0.3", nodesep="0.35", ranksep="0.62", splines=polyline, fontname="DejaVu Sans", labelloc=t, label="DIU MARKETPLACE — TRUST ADMIN ERD", fontsize=22]; node [shape=record, style="filled", fillcolor="#F7FAFC", color="#53718A", penwidth=1.2, fontname="DejaVu Sans", fontsize=9, margin="0.08,0.05"]; edge [color="#6D8192", penwidth=1.1, arrowsize=0.65, fontname="DejaVu Sans", fontsize=8];
+moderation_case [label="{ModerationCase|PK id : UUID\lFK target_shop_id : UUID\lFK target_product_id : UUID\lFK target_contact_method_id : UUID\lFK target_media_asset_id : UUID\lFK assigned_admin_account_id : UUID\lcase_status : ENUM}"];
+moderation_report [label="{ModerationReport|PK id : UUID\lFK reporter_account_id : UUID\lFK moderation_case_id : UUID\lFK target_shop_id : UUID\lFK target_product_id : UUID\lFK target_contact_method_id : UUID\lFK target_media_asset_id : UUID}"];
+moderation_action [label="{ModerationAction|PK id : UUID\lFK moderation_case_id : UUID\lFK admin_account_id : UUID\laction_type : ENUM\lreason_code : VARCHAR(80)\laction_note : TEXT\leffective_at : TIMESTAMPTZ}"];
+moderation_appeal [label="{ModerationAppeal|PK id : UUID\lFK moderation_case_id : UUID\lFK appellant_account_id : UUID\lFK reviewed_by_account_id : UUID\lappeal_reason : TEXT\lappeal_status : ENUM\lsubmitted_at : TIMESTAMPTZ}"];
+admin_role [label="{AdminRole|PK id : UUID\lrole_key : VARCHAR(60)\lrole_name : VARCHAR(120)\lis_privileged : BOOLEAN\lis_active : BOOLEAN}"];
+admin_role_permission [label="{AdminRolePermission|PK admin_role_id : UUID\lPK admin_permission_id : UUID}"];
+admin_permission [label="{AdminPermission|PK id : UUID\lpermission_key : VARCHAR(100)\ldescription : VARCHAR(255)\lresource_scope : VARCHAR(60)}"];
+admin_role_assignment [label="{AdminRoleAssignment|PK id : UUID\lFK account_id : UUID\lFK admin_role_id : UUID\lFK assigned_by_account_id : UUID\lassigned_at : TIMESTAMPTZ\lvalid_until : TIMESTAMPTZ\lrevoked_at : TIMESTAMPTZ}"];
+account [label="{Account|PK id : UUID\ldisplay_name : VARCHAR(120)\laccount_status : ENUM\lclosed_at : TIMESTAMPTZ}"];
+audit_event [label="{AuditEvent|PK id : UUID\lFK actor_account_id : UUID\lactor_type : ENUM\lactor_role_snapshot : VARCHAR(80)\laction_key : VARCHAR(120)\ltarget_type : VARCHAR(80)\ltarget_id : UUID}"];
+platform_policy [label="{PlatformPolicy|PK id : UUID\lFK updated_by_account_id : UUID\lpolicy_key : VARCHAR(100)\lscope_type : ENUM\lscope_id : UUID\lpolicy_value : JSONB\lversion : INTEGER}"];
+moderation_case -> moderation_report [label="1:N logical case link"];
+moderation_case -> moderation_action [label="1:N"];
+moderation_case -> moderation_appeal [label="1:N"];
+admin_role -> admin_role_permission [label="1:N"];
+admin_permission -> admin_role_permission [label="1:N"];
+admin_role -> admin_role_assignment [label="1:N"];
+account -> admin_role_assignment [label="1:N"];
+account -> audit_event [label="1:N actor"];
+platform_policy -> audit_event [label="audited change"];
+}

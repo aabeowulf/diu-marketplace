@@ -1,0 +1,25 @@
+digraph G { graph [rankdir=TB, bgcolor="white", pad="0.3", nodesep="0.35", ranksep="0.62", splines=polyline, fontname="DejaVu Sans", labelloc=t, label="DIU MARKETPLACE — OPERATIONS ANALYTICS ERD", fontsize=22]; node [shape=record, style="filled", fillcolor="#F7FAFC", color="#53718A", penwidth=1.2, fontname="DejaVu Sans", fontsize=9, margin="0.08,0.05"]; edge [color="#6D8192", penwidth=1.1, arrowsize=0.65, fontname="DejaVu Sans", fontsize=8];
+outbox_event [label="{OutboxEvent|PK id : UUID\levent_key : UUID\laggregate_type : VARCHAR(80)\laggregate_id : UUID\levent_type : VARCHAR(120)\lpayload_version : INTEGER\lpayload_minimal : JSONB}"];
+job_execution [label="{JobExecution|PK id : UUID\lFK outbox_event_id : UUID\ljob_type : VARCHAR(100)\lidempotency_key : VARCHAR(180)\ljob_status : ENUM\lattempt_count : INTEGER\lscheduled_at : TIMESTAMPTZ}"];
+job_execution_attempt [label="{JobExecutionAttempt|PK id : UUID\lFK job_execution_id : UUID\lattempt_number : SMALLINT\lworker_identity : VARCHAR(120)\lattempt_status : ENUM\lstarted_at : TIMESTAMPTZ\lfinished_at : TIMESTAMPTZ}"];
+notification [label="{Notification|PK id : UUID\lFK recipient_account_id : UUID\lnotification_type : VARCHAR(100)\lchannel_type : ENUM\ltemplate_key : VARCHAR(100)\lrelated_entity_type : VARCHAR(80)\lrelated_entity_id : UUID}"];
+notification_delivery [label="{NotificationDelivery|PK id : UUID\lFK notification_id : UUID\lprovider_key : VARCHAR(80)\lprovider_message_ref : VARCHAR(255)\ldelivery_status : ENUM\lattempt_number : SMALLINT\lattempted_at : TIMESTAMPTZ}"];
+account [label="{Account|PK id : UUID\ldisplay_name : VARCHAR(120)\laccount_status : ENUM\lclosed_at : TIMESTAMPTZ}"];
+notification_preference [label="{NotificationPreference|PK id : UUID\lFK account_id : UUID\lnotification_type : VARCHAR(100)\lchannel_type : ENUM\lis_enabled : BOOLEAN}"];
+shop [label="{Shop|PK id : UUID\lFK primary_category_id : UUID\lFK created_by_account_id : UUID\lshop_status : ENUM\lpublished_at : TIMESTAMPTZ\lpaused_at : TIMESTAMPTZ\ldeletion_requested_at : TIMESTAMPTZ}"];
+analytics_event [label="{AnalyticsEvent|PK id : UUID\lFK shop_id : UUID\lFK product_id : UUID\lFK contact_method_id : UUID\levent_type : ENUM\levent_day : DATE\ltraffic_class : ENUM}"];
+product [label="{Product|PK id : UUID\lFK shop_id : UUID\lFK product_category_id : UUID\lFK created_by_account_id : UUID\ltitle : VARCHAR(160)\lshort_description : VARCHAR(280)\lcontent_language_code : VARCHAR(35)}"];
+shop_daily_aggregate [label="{ShopDailyAggregate|PK shop_id : UUID\lPK metric_day : DATE\lshop_view_count : BIGINT\lproduct_view_count : BIGINT\lcontact_click_count : BIGINT\laggregation_version : INTEGER}"];
+product_daily_aggregate [label="{ProductDailyAggregate|PK product_id : UUID\lPK metric_day : DATE\lproduct_view_count : BIGINT\lcontact_click_count : BIGINT\laggregation_version : INTEGER}"];
+api_idempotency_record [label="{ApiIdempotencyRecord|PK id : UUID\lFK account_id : UUID\loperation_key : VARCHAR(160)\lidempotency_key_hash : CHAR(64)\lrequest_fingerprint : CHAR(64)\lresult_resource_type : VARCHAR(80)\lresult_resource_id : UUID}"];
+outbox_event -> job_execution [label="1:N"];
+job_execution -> job_execution_attempt [label="1:N"];
+notification -> notification_delivery [label="1:N"];
+account -> notification [label="1:N"];
+account -> notification_preference [label="1:N"];
+shop -> analytics_event [label="1:N"];
+product -> analytics_event [label="1:N optional"];
+shop -> shop_daily_aggregate [label="1:N daily"];
+product -> product_daily_aggregate [label="1:N daily"];
+account -> api_idempotency_record [label="1:N"];
+}

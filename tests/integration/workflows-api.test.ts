@@ -1,0 +1,806 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { NextRequest } from 'next/server';
+import { ensurePgliteMigrated, getDb, resetTestDatabase } from '../../src/lib/db';
+import { runSeed } from '../../prisma/seed';
+import { processPendingOutboxBatch } from '../../src/domain/outbox/worker';
+
+import { POST as registerPost } from '../../src/app/api/v1/auth/register/route';
+import { POST as loginPost } from '../../src/app/api/v1/auth/login/route';
+import { GET as sessionGet } from '../../src/app/api/v1/auth/session/route';
+import { PATCH as updateMePatch } from '../../src/app/api/v1/me/route';
+import { GET as manageShopGet } from '../../src/app/api/v1/shops/[shopId]/manage/route';
+import { POST as confirmEmailPost } from '../../src/app/api/v1/me/emails/[emailId]/verification/confirm/route';
+import { GET as listMyCasesGet } from '../../src/app/api/v1/me/eligibility/cases/route';
+import { GET as getMyCaseGet } from '../../src/app/api/v1/me/eligibility/cases/[caseId]/route';
+import { GET as adminListEligGet } from '../../src/app/api/v1/admin/eligibility/cases/route';
+import { POST as adminDecideEligPost } from '../../src/app/api/v1/admin/eligibility/cases/[caseId]/decision/route';
+import { GET as listShopCategoriesGet } from '../../src/app/api/v1/categories/shops/route';
+import { GET as listProdCategoriesGet } from '../../src/app/api/v1/categories/products/route';
+import { GET as listPublicShopsGet, POST as createShopPost } from '../../src/app/api/v1/shops/route';
+import { GET as getPublicShopGet } from '../../src/app/api/v1/shops/[shopId]/route';
+import { POST as addContactPost } from '../../src/app/api/v1/shops/[shopId]/contacts/route';
+import { POST as publishShopPost } from '../../src/app/api/v1/shops/[shopId]/publish/route';
+import { POST as uploadIntentPost } from '../../src/app/api/v1/media/upload-intents/route';
+import { PUT as quarantinePut } from '../../src/app/api/v1/media/quarantine-upload/[mediaId]/route';
+import { POST as mediaCompletePost } from '../../src/app/api/v1/media/[mediaId]/complete/route';
+import { GET as mediaPublicGet } from '../../src/app/api/v1/media/[mediaId]/public/route';
+import { POST as createProductPost } from '../../src/app/api/v1/shops/[shopId]/manage/products/route';
+import { POST as publishProductPost } from '../../src/app/api/v1/shops/[shopId]/products/[productId]/publish/route';
+import { GET as getPublicProductGet } from '../../src/app/api/v1/products/[productId]/route';
+import { POST as contactClickPost } from '../../src/app/api/v1/shops/[shopId]/contact-clicks/route';
+import { GET as shopAnalyticsGet } from '../../src/app/api/v1/shops/[shopId]/analytics/summary/route';
+import { POST as invitePost } from '../../src/app/api/v1/shops/[shopId]/invitations/route';
+import { GET as myInvitesGet } from '../../src/app/api/v1/me/invitations/route';
+import { POST as acceptInvitePost } from '../../src/app/api/v1/me/invitations/[invitationId]/accept/route';
+import { POST as submitRevisionPost } from '../../src/app/api/v1/shops/[shopId]/products/[productId]/revisions/route';
+import { POST as approveRevisionPost } from '../../src/app/api/v1/shops/[shopId]/products/[productId]/revisions/[revisionId]/approve/route';
+import { POST as reportPost } from '../../src/app/api/v1/reports/route';
+import { POST as modActionPost } from '../../src/app/api/v1/admin/moderation/cases/[caseId]/actions/route';
+import { POST as appealPost } from '../../src/app/api/v1/reports/[reportId]/appeals/route';
+import { POST as decideAppealPost } from '../../src/app/api/v1/admin/moderation/appeals/[appealId]/decision/route';
+import { POST as initTransferPost } from '../../src/app/api/v1/shops/[shopId]/ownership-transfers/route';
+import { POST as acceptTransferPost } from '../../src/app/api/v1/shops/[shopId]/ownership-transfers/[transferId]/accept/route';
+import { POST as requestDeletionPost } from '../../src/app/api/v1/shops/[shopId]/deletion-requests/route';
+import { POST as restoreShopPost } from '../../src/app/api/v1/shops/[shopId]/restore/route';
+import { GET as myNotificationsGet } from '../../src/app/api/v1/me/notifications/route';
+
+function makeJsonReq(
+  url: string,
+  opts: {
+    method?: string;
+    body?: unknown;
+    bearer?: string;
+    idemKey?: string;
+    ifMatch?: string;
+  } = {}
+): NextRequest {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (opts.bearer) headers['Authorization'] = `Bearer ${opts.bearer}`;
+  if (opts.idemKey) headers['Idempotency-Key'] = opts.idemKey;
+  if (opts.ifMatch) headers['If-Match'] = opts.ifMatch;
+
+  return new NextRequest(new URL(url, 'http://localhost:3000'), {
+    method: opts.method ?? 'GET',
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+}
+
+function validTinyPngBuffer(): Buffer {
+  return Buffer.from(
+    '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8ffff3f0005fe02fea73581840000000049454e44ae426082',
+    'hex'
+  );
+}
+
+describe('End-to-End API & Database Workflows (PostgreSQL / PGlite)', () => {
+  const testStorageDir = path.resolve(process.cwd(), 'storage', 'test-media-tmp');
+  const usingRealPostgres = process.env.USE_PGLITE === 'false';
+  const runId = Date.now().toString(36);
+
+  before(async () => {
+    if (usingRealPostgres) {
+      Object.assign(process.env, {
+        NODE_ENV: 'test',
+        USE_PGLITE: 'false',
+        MEDIA_STORAGE_ROOT: './storage/test-media-tmp',
+      });
+      await resetTestDatabase();
+    } else {
+      Object.assign(process.env, {
+        NODE_ENV: 'test',
+        USE_PGLITE: 'true',
+        PGLITE_DATA_DIR: 'memory://',
+        MEDIA_STORAGE_ROOT: './storage/test-media-tmp',
+      });
+      await resetTestDatabase();
+      await ensurePgliteMigrated();
+    }
+    await runSeed();
+  });
+
+  after(async () => {
+    await resetTestDatabase();
+    fs.rmSync(testStorageDir, { recursive: true, force: true });
+  });
+
+  it('executes full 10-step campus marketplace lifecycle + security & boundary checks', async () => {
+    const sellerEmail = `e2e.seller.${runId}@diu.edu.bd`;
+    const editorEmail = `e2e.editor.${runId}@diu.edu.bd`;
+    const shopSlug = `e2e-campus-mart-${runId}`;
+    const shopName = `E2E ${runId} Campus Mart`;
+
+    // 1. Register new student & login as NATIVE bearer client
+    const regRes = await registerPost(
+      makeJsonReq('/api/v1/auth/register', {
+        method: 'POST',
+        body: {
+          displayName: 'E2E Student Seller',
+          email: sellerEmail,
+          password: 'StrongPassword#2026',
+        },
+      })
+    );
+    assert.equal(regRes.status, 201);
+    const regJson = await regRes.json();
+    const studentToken = (
+      await (
+        await loginPost(
+          makeJsonReq('/api/v1/auth/login', {
+            method: 'POST',
+            body: {
+              email: sellerEmail,
+              password: 'StrongPassword#2026',
+              clientType: 'NATIVE',
+            },
+          })
+        )
+      ).json()
+    ).data.bearerToken as string;
+
+    // Confirm email control
+    const confRes = await confirmEmailPost(
+      makeJsonReq(`/api/v1/me/emails/${regJson.data.emailId}/verification/confirm`, {
+        method: 'POST',
+        bearer: studentToken,
+        body: { token: regJson.data.devVerificationToken },
+      }),
+      { params: Promise.resolve({ emailId: regJson.data.emailId }) }
+    );
+    assert.equal(confRes.status, 200);
+
+    // Email verification alone does NOT grant eligibility
+    const shopCats = (await (await listShopCategoriesGet(makeJsonReq('/api/v1/categories/shops'))).json()).data;
+    const prodCats = (await (await listProdCategoriesGet(makeJsonReq('/api/v1/categories/products'))).json()).data;
+    const shopCatId = shopCats[0].id as string;
+    const prodCatId = prodCats[0].id as string;
+
+    const blockedCreate = await createShopPost(
+      makeJsonReq('/api/v1/shops', {
+        method: 'POST',
+        bearer: studentToken,
+        idemKey: 'idem-blocked-shop-1',
+        body: { name: 'Blocked Shop', slug: 'blocked-shop', categoryId: shopCatId },
+      })
+    );
+    assert.equal(blockedCreate.status, 403);
+
+    // 2. Admin logs in (requires MFA!), verifies reviewer-only notes stay hidden from applicant, and approves eligibility
+    const adminLoginRes = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: {
+          email: 'admin.demo@diu.edu.bd',
+          password: process.env.SEED_DEV_PASSWORD ?? 'DiuMarket@2026!',
+          clientType: 'NATIVE',
+          totpCode: '123456',
+        },
+      })
+    );
+    assert.equal(adminLoginRes.status, 200);
+    const adminToken = (await adminLoginRes.json()).data.bearerToken as string;
+
+    const myCases = (await (await listMyCasesGet(makeJsonReq('/api/v1/me/eligibility/cases', { bearer: studentToken }))).json()).data;
+    const caseId = myCases[0].id as string;
+
+    await getDb().eligibilityReviewNote.create({
+      data: {
+        eligibilityCaseId: caseId,
+        authorAccountId: regJson.data.account.id,
+        noteText: 'CONFIDENTIAL_REVIEWER_NOTE_DO_NOT_LEAK',
+      },
+    });
+    const applicantCaseJson = await (
+      await getMyCaseGet(makeJsonReq(`/api/v1/me/eligibility/cases/${caseId}`, { bearer: studentToken }), {
+        params: Promise.resolve({ caseId }),
+      })
+    ).json();
+    assert.equal(JSON.stringify(applicantCaseJson).includes('CONFIDENTIAL_REVIEWER_NOTE_DO_NOT_LEAK'), false);
+    assert.equal(applicantCaseJson.data.reviewNotes, undefined);
+
+    assert.equal((await adminListEligGet(makeJsonReq('/api/v1/admin/eligibility/cases', { bearer: adminToken }))).status, 200);
+    const decideRes = await adminDecideEligPost(
+      makeJsonReq(`/api/v1/admin/eligibility/cases/${caseId}/decision`, {
+        method: 'POST',
+        bearer: adminToken,
+        idemKey: `idem-elig-decide-${runId}`,
+        body: { decision: 'ELIGIBLE', reasonCode: 'VERIFIED_DIU_STUDENT' },
+      }),
+      { params: Promise.resolve({ caseId }) }
+    );
+    assert.equal(decideRes.status, 201);
+
+    // 3. Eligible student creates shop + checks Idempotency-Key & one-owned-shop invariant
+    const createShopRes = await createShopPost(
+      makeJsonReq('/api/v1/shops', {
+        method: 'POST',
+        bearer: studentToken,
+        idemKey: `idem-create-shop-${runId}`,
+        body: { name: shopName, slug: shopSlug, categoryId: shopCatId },
+      })
+    );
+    assert.equal(createShopRes.status, 201);
+    const shopId = (await createShopRes.json()).data.id as string;
+
+    const badReplay = await createShopPost(
+      makeJsonReq('/api/v1/shops', {
+        method: 'POST',
+        bearer: studentToken,
+        idemKey: `idem-create-shop-${runId}`,
+        body: { name: 'Different Name', slug: shopSlug, categoryId: shopCatId },
+      })
+    );
+    assert.equal(badReplay.status, 409);
+
+    const secondShop = await createShopPost(
+      makeJsonReq('/api/v1/shops', {
+        method: 'POST',
+        bearer: studentToken,
+        idemKey: 'idem-create-shop-2',
+        body: { name: 'Second Shop', slug: 'e2e-second-shop', categoryId: shopCatId },
+      })
+    );
+    assert.equal(secondShop.status, 409);
+
+    // 4. Add contact & publish shop
+    const contactRes = await addContactPost(
+      makeJsonReq(`/api/v1/shops/${shopId}/contacts`, {
+        method: 'POST',
+        bearer: studentToken,
+        body: { type: 'WHATSAPP', value: '+8801711223344', label: 'WhatsApp' },
+      }),
+      { params: Promise.resolve({ shopId }) }
+    );
+    assert.equal(contactRes.status, 201);
+    const contactMethodId = (await contactRes.json()).data.id as string;
+
+    const pubShopRes = await publishShopPost(
+      makeJsonReq(`/api/v1/shops/${shopId}/publish`, {
+        method: 'POST',
+        bearer: studentToken,
+        body: { confirm: true },
+      }),
+      { params: Promise.resolve({ shopId }) }
+    );
+    assert.equal(pubShopRes.status, 200);
+
+    const directEmpty = await getPublicShopGet(
+      makeJsonReq(`/api/v1/shops/${shopSlug}`),
+      { params: Promise.resolve({ shopId: shopSlug }) }
+    );
+    assert.equal(directEmpty.status, 200);
+
+    const discBefore = (await (await listPublicShopsGet(makeJsonReq(`/api/v1/shops?q=${encodeURIComponent(runId)}`))).json()).data;
+    assert.equal(discBefore.length, 0);
+
+    // 5. Media safety pipeline
+    const intentRes = await uploadIntentPost(
+      makeJsonReq('/api/v1/media/upload-intents', {
+        method: 'POST',
+        bearer: studentToken,
+        idemKey: 'idem-media-1',
+        body: { shopId, fileName: 'item.png', contentType: 'image/png', sizeBytes: 70 },
+      })
+    );
+    assert.equal(intentRes.status, 201);
+    const intent = (await intentRes.json()).data;
+
+    assert.equal(
+      (await mediaPublicGet(makeJsonReq(`/api/v1/media/${intent.mediaId}/public`), { params: Promise.resolve({ mediaId: intent.mediaId }) })).status,
+      404
+    );
+
+    await quarantinePut(
+      new NextRequest(new URL(intent.uploadUrl, 'http://localhost:3000'), {
+        method: 'PUT',
+        headers: { 'x-upload-token': intent.uploadToken },
+        body: new Uint8Array(validTinyPngBuffer()),
+      }),
+      { params: Promise.resolve({ mediaId: intent.mediaId }) }
+    );
+    const completeRes = await mediaCompletePost(
+      makeJsonReq(`/api/v1/media/${intent.mediaId}/complete`, {
+        method: 'POST',
+        bearer: studentToken,
+        body: { uploadToken: intent.uploadToken },
+      }),
+      { params: Promise.resolve({ mediaId: intent.mediaId }) }
+    );
+    assert.equal(completeRes.status, 202);
+    assert.equal((await completeRes.json()).data.assetStatus, 'READY');
+    assert.equal(
+      (await mediaPublicGet(makeJsonReq(`/api/v1/media/${intent.mediaId}/public`), { params: Promise.resolve({ mediaId: intent.mediaId }) })).status,
+      200
+    );
+
+    // Malicious payload rejected
+    const badIntent = (
+      await (
+        await uploadIntentPost(
+          makeJsonReq('/api/v1/media/upload-intents', {
+            method: 'POST',
+            bearer: studentToken,
+            idemKey: 'idem-media-bad',
+            body: { shopId, fileName: 'bad.png', contentType: 'image/png', sizeBytes: 120 },
+          })
+        )
+      ).json()
+    ).data;
+    const eicarBytes = Buffer.concat([
+      validTinyPngBuffer().subarray(0, 16),
+      Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'),
+    ]);
+    await quarantinePut(
+      new NextRequest(new URL(badIntent.uploadUrl, 'http://localhost:3000'), {
+        method: 'PUT',
+        headers: { 'x-upload-token': badIntent.uploadToken },
+        body: eicarBytes,
+      }),
+      { params: Promise.resolve({ mediaId: badIntent.mediaId }) }
+    );
+    const badComplete = await mediaCompletePost(
+      makeJsonReq(`/api/v1/media/${badIntent.mediaId}/complete`, {
+        method: 'POST',
+        bearer: studentToken,
+        body: { uploadToken: badIntent.uploadToken },
+      }),
+      { params: Promise.resolve({ mediaId: badIntent.mediaId }) }
+    );
+    assert.equal(badComplete.status, 422);
+
+    // 6. Create & publish product
+    const prodCreateRes = await createProductPost(
+      makeJsonReq(`/api/v1/shops/${shopId}/manage/products`, {
+        method: 'POST',
+        bearer: studentToken,
+        idemKey: 'idem-prod-1',
+        body: {
+          title: 'E2E Scientific Calculator fx-991EX',
+          categoryId: prodCatId,
+          priceMode: 'FIXED_PRICE',
+          price: '1650.00',
+          currency: 'BDT',
+          mediaAssetIds: [intent.mediaId],
+        },
+      }),
+      { params: Promise.resolve({ shopId }) }
+    );
+    assert.equal(prodCreateRes.status, 201);
+    const productId = (await prodCreateRes.json()).data.id as string;
+
+    const pubProdRes = await publishProductPost(
+      makeJsonReq(`/api/v1/shops/${shopId}/products/${productId}/publish`, {
+        method: 'POST',
+        bearer: studentToken,
+        body: { confirm: true },
+      }),
+      { params: Promise.resolve({ shopId, productId }) }
+    );
+    assert.equal(pubProdRes.status, 200);
+
+    const discAfter = (await (await listPublicShopsGet(makeJsonReq(`/api/v1/shops?q=${encodeURIComponent(runId)}`))).json()).data;
+    assert.equal(discAfter.length, 1);
+    assert.equal((await getPublicProductGet(makeJsonReq(`/api/v1/products/${productId}`), { params: Promise.resolve({ productId }) })).status, 200);
+
+    // 7. Invite Editor -> revision workflow
+    const reg2 = await (
+      await registerPost(
+        makeJsonReq('/api/v1/auth/register', {
+          method: 'POST',
+          body: {
+            displayName: 'E2E Editor Mate',
+            email: editorEmail,
+            password: 'StrongPassword#2026',
+          },
+        })
+      )
+    ).json();
+    const editorToken = (
+      await (
+        await loginPost(
+          makeJsonReq('/api/v1/auth/login', {
+            method: 'POST',
+            body: { email: editorEmail, password: 'StrongPassword#2026', clientType: 'NATIVE' },
+          })
+        )
+      ).json()
+    ).data.bearerToken as string;
+    const editorCases = (await (await listMyCasesGet(makeJsonReq('/api/v1/me/eligibility/cases', { bearer: editorToken }))).json()).data;
+    await adminDecideEligPost(
+      makeJsonReq(`/api/v1/admin/eligibility/cases/${editorCases[0].id}/decision`, {
+        method: 'POST',
+        bearer: adminToken,
+        idemKey: `idem-elig-editor-${runId}`,
+        body: { decision: 'ELIGIBLE', reasonCode: 'VERIFIED_DIU_STUDENT' },
+      }),
+      { params: Promise.resolve({ caseId: editorCases[0].id }) }
+    );
+
+    const invRes = await invitePost(
+      makeJsonReq(`/api/v1/shops/${shopId}/invitations`, {
+        method: 'POST',
+        bearer: studentToken,
+        idemKey: 'idem-invite-editor',
+        body: { email: editorEmail, role: 'EDITOR' },
+      }),
+      { params: Promise.resolve({ shopId }) }
+    );
+    assert.equal(invRes.status, 201);
+    const myInv = (await (await myInvitesGet(makeJsonReq('/api/v1/me/invitations', { bearer: editorToken }))).json()).data;
+    assert.equal(myInv.length, 1);
+    await acceptInvitePost(
+      makeJsonReq(`/api/v1/me/invitations/${myInv[0].id}/accept`, {
+        method: 'POST',
+        bearer: editorToken,
+        body: { accept: true },
+      }),
+      { params: Promise.resolve({ invitationId: myInv[0].id }) }
+    );
+
+    assert.equal(
+      (
+        await publishProductPost(
+          makeJsonReq(`/api/v1/shops/${shopId}/products/${productId}/publish`, {
+            method: 'POST',
+            bearer: editorToken,
+            body: { confirm: true },
+          }),
+          { params: Promise.resolve({ shopId, productId }) }
+        )
+      ).status,
+      403
+    );
+
+    const revRes = await submitRevisionPost(
+      makeJsonReq(`/api/v1/shops/${shopId}/products/${productId}/revisions`, {
+        method: 'POST',
+        bearer: editorToken,
+        idemKey: 'idem-rev-1',
+        body: {
+          basePublishedVersion: 1,
+          proposedSnapshot: { schemaVersion: 1, title: 'Casio fx-991EX (Original)', priceMode: 'FIXED_PRICE', price: '1550.00', currency: 'BDT' },
+        },
+      }),
+      { params: Promise.resolve({ shopId, productId }) }
+    );
+    assert.equal(revRes.status, 201);
+    const revisionId = (await revRes.json()).data.id as string;
+
+    const appRevRes = await approveRevisionPost(
+      makeJsonReq(`/api/v1/shops/${shopId}/products/${productId}/revisions/${revisionId}/approve`, {
+        method: 'POST',
+        bearer: studentToken,
+        ifMatch: '"v1"',
+        body: { decisionReason: 'Accurate title and updated price' },
+      }),
+      { params: Promise.resolve({ shopId, productId, revisionId }) }
+    );
+    assert.equal(appRevRes.status, 200);
+    assert.equal((await appRevRes.json()).data.resultingPublishedVersion, 2);
+
+    // 8. Buyer contact click -> aggregate analytics
+    const clickRes = await contactClickPost(
+      makeJsonReq(`/api/v1/shops/${shopId}/contact-clicks`, {
+        method: 'POST',
+        body: { contactMethodId, context: { surface: 'PRODUCT_PAGE', productId } },
+      }),
+      { params: Promise.resolve({ shopId }) }
+    );
+    assert.equal(clickRes.status, 202);
+    const analytics = (await (await shopAnalyticsGet(makeJsonReq(`/api/v1/shops/${shopId}/analytics/summary`, { bearer: studentToken }), { params: Promise.resolve({ shopId }) })).json()).data;
+    assert.ok(analytics.totals.contactClicks >= 1);
+
+    // 9. Moderation report -> hide -> appeal -> overturn
+    const repRes = await reportPost(
+      makeJsonReq('/api/v1/reports', {
+        method: 'POST',
+        bearer: editorToken,
+        idemKey: 'idem-report-1',
+        body: { targetType: 'PRODUCT', targetId: productId, reasonCode: 'MISLEADING_PRICE', details: 'Check price' },
+      })
+    );
+    assert.equal(repRes.status, 202);
+    const repData = (await repRes.json()).data;
+
+    assert.equal(
+      (
+        await modActionPost(
+          makeJsonReq(`/api/v1/admin/moderation/cases/${repData.caseId}/actions`, {
+            method: 'POST',
+            bearer: adminToken,
+            idemKey: 'idem-mod-hide',
+            body: { actionType: 'HIDE', reasonCode: 'VERIFY_PRICE', explanation: 'Temporarily hidden', targetVersion: 2 },
+          }),
+          { params: Promise.resolve({ caseId: repData.caseId }) }
+        )
+      ).status,
+      201
+    );
+    assert.equal((await getPublicProductGet(makeJsonReq(`/api/v1/products/${productId}`), { params: Promise.resolve({ productId }) })).status, 404);
+
+    const appRes = await appealPost(
+      makeJsonReq(`/api/v1/reports/${repData.reportId}/appeals`, {
+        method: 'POST',
+        bearer: studentToken,
+        idemKey: 'idem-appeal-1',
+        body: { grounds: 'Price verified with receipt on campus.' },
+      }),
+      { params: Promise.resolve({ reportId: repData.reportId }) }
+    );
+    assert.equal(appRes.status, 202);
+    const appealId = (await appRes.json()).data.id as string;
+
+    assert.equal(
+      (
+        await decideAppealPost(
+          makeJsonReq(`/api/v1/admin/moderation/appeals/${appealId}/decision`, {
+            method: 'POST',
+            bearer: adminToken,
+            idemKey: 'idem-appeal-decide',
+            body: { outcome: 'OVERTURNED', reason: 'Verified valid listing' },
+          }),
+          { params: Promise.resolve({ appealId }) }
+        )
+      ).status,
+      200
+    );
+
+    // 10. Ownership Transfer (GAP-02) + Deletion & Restore (WF-11) + Outbox Worker (WF-13)
+    const trInit = await initTransferPost(
+      makeJsonReq(`/api/v1/shops/${shopId}/ownership-transfers`, {
+        method: 'POST',
+        bearer: studentToken,
+        idemKey: 'idem-transfer-1',
+        body: { targetAccountId: reg2.data.account.id, note: 'Passing shop leadership' },
+      }),
+      { params: Promise.resolve({ shopId }) }
+    );
+    assert.equal(trInit.status, 202);
+    const transferId = (await trInit.json()).data.id as string;
+
+    const trAccept = await acceptTransferPost(
+      makeJsonReq(`/api/v1/shops/${shopId}/ownership-transfers/${transferId}/accept`, {
+        method: 'POST',
+        bearer: editorToken,
+        body: { accept: true },
+      }),
+      { params: Promise.resolve({ shopId, transferId }) }
+    );
+    assert.equal(trAccept.status, 200);
+    assert.equal((await trAccept.json()).data.transferStatus, 'COMPLETED');
+
+    assert.equal(
+      (
+        await requestDeletionPost(
+          makeJsonReq(`/api/v1/shops/${shopId}/deletion-requests`, {
+            method: 'POST',
+            bearer: editorToken,
+            idemKey: 'idem-del-1',
+            body: { confirmation: 'DELETE', reason: 'Semester break' },
+          }),
+          { params: Promise.resolve({ shopId }) }
+        )
+      ).status,
+      202
+    );
+
+    assert.equal(
+      (
+        await restoreShopPost(
+          makeJsonReq(`/api/v1/shops/${shopId}/restore`, {
+            method: 'POST',
+            bearer: editorToken,
+            body: { confirmation: 'RESTORE' },
+          }),
+          { params: Promise.resolve({ shopId }) }
+        )
+      ).status,
+      200
+    );
+
+    const workerOut = await processPendingOutboxBatch(50);
+    assert.ok(workerOut.processed > 0);
+    const notifs = (await (await myNotificationsGet(makeJsonReq('/api/v1/me/notifications', { bearer: editorToken }))).json()).data;
+    assert.ok(notifs.length > 0);
+  });
+
+  it('enforces auth boundaries, CSRF, IDOR concealment, admin MFA step-up, GAP-01 redaction, and fail-closed media safety', async () => {
+    const seedPassword = process.env.SEED_DEV_PASSWORD ?? 'DiuMarket@2026!';
+
+    // 1. Unauthenticated access rejected with 401
+    assert.equal((await sessionGet(makeJsonReq('/api/v1/auth/session'))).status, 401);
+    assert.equal((await adminListEligGet(makeJsonReq('/api/v1/admin/eligibility/cases'))).status, 401);
+
+    // 2. Non-eligible student blocked from shop creation (403 ELIGIBILITY_REQUIRED)
+    const pendingLogin = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: 'sadia.new@diu.edu.bd', password: seedPassword, clientType: 'NATIVE' },
+      })
+    );
+    assert.equal(pendingLogin.status, 200);
+    const pendingToken = (await pendingLogin.json()).data.bearerToken as string;
+    const uneligShopRes = await createShopPost(
+      makeJsonReq('/api/v1/shops', {
+        method: 'POST',
+        bearer: pendingToken,
+        idemKey: 'idem-sec-unelig',
+        body: { name: 'Unauthorized Shop', slug: 'unauth-shop-01', categoryIds: [] },
+      })
+    );
+    assert.equal(uneligShopRes.status, 403);
+    assert.equal((await uneligShopRes.json()).error.code, 'ELIGIBILITY_REQUIRED');
+
+    // 3. Normal student blocked from admin routes (403 ADMIN_CAPABILITY_REQUIRED)
+    const adminAttempt = await adminListEligGet(
+      makeJsonReq('/api/v1/admin/eligibility/cases', { bearer: pendingToken })
+    );
+    assert.equal(adminAttempt.status, 403);
+    assert.equal((await adminAttempt.json()).error.code, 'ADMIN_CAPABILITY_REQUIRED');
+
+    // 4. Admin without TOTP blocked (403 MFA_REQUIRED), and in strict production fails closed without real TOTP secret
+    const adminNoMfa = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: 'admin.demo@diu.edu.bd', password: seedPassword, clientType: 'NATIVE' },
+      })
+    );
+    assert.equal(adminNoMfa.status, 403);
+    assert.equal((await adminNoMfa.json()).error.code, 'MFA_REQUIRED');
+
+    const prevEnv = process.env.NODE_ENV;
+    const prevStub = process.env.ALLOW_DEV_MFA_STUB;
+    const prevSess = process.env.SESSION_SECRET;
+    const prevCsrf = process.env.CSRF_SECRET;
+    try {
+      Object.assign(process.env, {
+        NODE_ENV: 'production',
+        SESSION_SECRET: 'test-prod-mode-session-secret-01',
+        CSRF_SECRET: 'test-prod-mode-csrf-secret-02',
+      });
+      delete process.env.ALLOW_DEV_MFA_STUB;
+      const strictAdminFail = await loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: 'admin.demo@diu.edu.bd', password: seedPassword, clientType: 'NATIVE', totpCode: '123456' },
+        })
+      );
+      assert.equal(strictAdminFail.status, 403);
+      assert.equal((await strictAdminFail.json()).error.code, 'MFA_REQUIRED');
+    } finally {
+      Object.assign(process.env, { NODE_ENV: prevEnv });
+      if (prevStub === undefined) delete process.env.ALLOW_DEV_MFA_STUB;
+      else process.env.ALLOW_DEV_MFA_STUB = prevStub;
+      if (prevSess === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = prevSess;
+      if (prevCsrf === undefined) delete process.env.CSRF_SECRET;
+      else process.env.CSRF_SECRET = prevCsrf;
+    }
+
+    // 5. CSRF enforcement on browser cookie mutations
+    const browserLogin = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: 'rafiq.cse@diu.edu.bd', password: seedPassword, clientType: 'BROWSER' },
+      })
+    );
+    assert.equal(browserLogin.status, 200);
+    const cookieHeader = browserLogin.headers
+      .getSetCookie()
+      .map((c) => c.split(';')[0])
+      .join('; ');
+    const csrfToken = (await browserLogin.json()).data.csrfToken as string;
+    const missingCsrfReq = new NextRequest(new URL('/api/v1/me', 'http://localhost:3000'), {
+      method: 'PATCH',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader,
+      },
+      body: JSON.stringify({ displayName: 'Rafiq Updated' }),
+    });
+    const csrfBlocked = await updateMePatch(missingCsrfReq);
+    assert.equal(csrfBlocked.status, 403);
+    assert.equal((await csrfBlocked.json()).error.code, 'CSRF_INVALID');
+
+    const validCsrfReq = new NextRequest(new URL('/api/v1/me', 'http://localhost:3000'), {
+      method: 'PATCH',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader,
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify({ displayName: 'Rafiq Hasan' }),
+    });
+    assert.equal((await updateMePatch(validCsrfReq)).status, 200);
+
+    // 6. Cross-shop IDOR concealment (Farhana cannot access Rafiq's shop -> 404)
+    const farhanaLogin = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: 'farhana.eee@diu.edu.bd', password: seedPassword, clientType: 'NATIVE' },
+      })
+    );
+    const farhanaToken = (await farhanaLogin.json()).data.bearerToken as string;
+    const rafiqPublicShopRes = await getPublicShopGet(
+      makeJsonReq('/api/v1/shops/diu-tech-corner'),
+      { params: Promise.resolve({ shopId: 'diu-tech-corner' }) }
+    );
+    assert.equal(rafiqPublicShopRes.status, 200);
+    const rafiqShop = (await rafiqPublicShopRes.json()).data as { id: string };
+    const idorManageRes = await manageShopGet(
+      makeJsonReq(`/api/v1/shops/${rafiqShop.id}/manage`, { bearer: farhanaToken }),
+      { params: Promise.resolve({ shopId: rafiqShop.id }) }
+    );
+    assert.equal(idorManageRes.status, 404);
+
+    // 7. Fail-closed media polyglot & scanner outage tests
+    const rafiqLogin = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: 'rafiq.cse@diu.edu.bd', password: seedPassword, clientType: 'NATIVE' },
+      })
+    );
+    const rafiqToken = (await rafiqLogin.json()).data.bearerToken as string;
+
+    const polyIntentRes = await uploadIntentPost(
+      makeJsonReq('/api/v1/media/upload-intents', {
+        method: 'POST',
+        bearer: rafiqToken,
+        idemKey: `idem-poly-intent-${runId}`,
+        body: { shopId: rafiqShop.id, fileName: 'poly.png', contentType: 'image/png', sizeBytes: 120 },
+      })
+    );
+    assert.equal(polyIntentRes.status, 201);
+    const polyIntent = (await polyIntentRes.json()).data;
+
+    // PNG header followed past 4KB with <script> polyglot
+    const polyPayload = Buffer.concat([validTinyPngBuffer(), Buffer.alloc(4200, 0x41), Buffer.from('<script>alert(1)</script>')]);
+    await quarantinePut(
+      new NextRequest(new URL(polyIntent.uploadUrl, 'http://localhost:3000'), {
+        method: 'PUT',
+        headers: { 'x-upload-token': polyIntent.uploadToken },
+        body: new Uint8Array(polyPayload),
+      }),
+      { params: Promise.resolve({ mediaId: polyIntent.mediaId }) }
+    );
+
+    const prevScanner = process.env.MEDIA_SCANNER_MODE;
+    try {
+      process.env.MEDIA_SCANNER_MODE = 'unavailable';
+      const unavailableRes = await mediaCompletePost(
+        makeJsonReq(`/api/v1/media/${polyIntent.mediaId}/complete`, {
+          method: 'POST',
+          bearer: rafiqToken,
+          body: { uploadToken: polyIntent.uploadToken },
+        }),
+        { params: Promise.resolve({ mediaId: polyIntent.mediaId }) }
+      );
+      assert.equal(unavailableRes.status, 503);
+      assert.equal((await unavailableRes.json()).error.code, 'MEDIA_SCANNER_UNAVAILABLE');
+    } finally {
+      if (prevScanner === undefined) delete process.env.MEDIA_SCANNER_MODE;
+      else process.env.MEDIA_SCANNER_MODE = prevScanner;
+    }
+
+    const rejectedRes = await mediaCompletePost(
+      makeJsonReq(`/api/v1/media/${polyIntent.mediaId}/complete`, {
+        method: 'POST',
+        bearer: rafiqToken,
+        body: { uploadToken: polyIntent.uploadToken },
+      }),
+      { params: Promise.resolve({ mediaId: polyIntent.mediaId }) }
+    );
+    assert.equal(rejectedRes.status, 422);
+    assert.equal((await rejectedRes.json()).error.code, 'MEDIA_REJECTED');
+    assert.equal(
+      (await mediaPublicGet(makeJsonReq(`/api/v1/media/${polyIntent.mediaId}/public`), { params: Promise.resolve({ mediaId: polyIntent.mediaId }) })).status,
+      404
+    );
+  });
+});

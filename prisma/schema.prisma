@@ -1,0 +1,1592 @@
+// =============================================================================
+// DIU Marketplace — Authoritative D-16 Data Model + Isolated Provisional Extensions
+// Target Engine: PostgreSQL 16+ (also runs on local PGlite via pglite-prisma-adapter)
+//
+// IMPORTANT BOUNDARY DISTINCTION:
+// - Models T01–T53 map 1:1 to D-16 v1.0 ("DIU_Marketplace_Complete_Data_Structure_ERD_Data_Dictionary_v1.0.docx").
+// - Provisional / Isolated models (marked clearly below) address documented GAPs
+//   (GAP-02, GAP-03, GAP-04, GAP-05, GAP-07, GAP-11, API-OD-01) and await formal
+//   Founder / Technical Owner / Security / Legal approval before production sign-off.
+// - Excluded domains (D-16 §1.1): No cart, checkout, payment, order, refund,
+//   fulfilment, inventory quantity, or visitor tracking profile tables exist.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -----------------------------------------------------------------------------
+// ENUMS (D-16 Appendix A & Field Dictionary + Provisional Reconciliation)
+// -----------------------------------------------------------------------------
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+enum EmailVerificationStatus {
+  PENDING
+  VERIFIED
+  REVOKED
+}
+
+enum EligibilityCaseStatus {
+  SUBMITTED
+  PENDING
+  EXCEPTION_REVIEW
+  ELIGIBLE
+  INELIGIBLE
+  EXPIRED
+  WITHDRAWN
+}
+
+enum VerificationRoute {
+  INSTITUTIONAL_EMAIL
+  AUTHORIZED_INTEGRATION
+  MANUAL_EXCEPTION
+}
+
+enum EligibilityCheckMethod {
+  EMAIL_DOMAIN
+  AUTHORIZED_SOURCE
+  MANUAL_REVIEW
+}
+
+enum EligibilityCheckResult {
+  MATCH
+  NO_MATCH
+  UNAVAILABLE
+  INCONCLUSIVE
+}
+
+enum EligibilityDecisionValue {
+  ELIGIBLE
+  INELIGIBLE
+  NEEDS_MORE_INFORMATION
+  EXPIRED
+}
+
+// GAP-20: Preserves D-16 canonical values (PUBLISHED + SUSPENDED).
+// D-17 conceptual "Active" maps to PUBLISHED via src/domain/shop/lifecycle.ts.
+enum ShopStatus {
+  DRAFT
+  PUBLISHED
+  PAUSED
+  SUSPENDED
+  DELETION_PENDING
+  PERMANENTLY_DELETED
+}
+
+enum ShopRole {
+  OWNER
+  MANAGER
+  EDITOR
+}
+
+enum MembershipStatus {
+  ACTIVE
+  REMOVED
+  TRANSFERRED_OUT
+}
+
+enum InvitationRole {
+  MANAGER
+  EDITOR
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  REVOKED
+  EXPIRED
+}
+
+// PROVISIONAL (GAP-02): Pending approval for ShopOwnershipTransfer lifecycle
+enum OwnershipTransferStatus {
+  PENDING
+  ACCEPTED
+  COMPLETED
+  CANCELLED
+  EXPIRED
+  REJECTED
+}
+
+enum TransitionTriggerType {
+  GRADUATION
+  INELIGIBILITY
+  OTHER_APPROVED
+}
+
+enum TransitionStatus {
+  OPEN
+  TRANSFERRED
+  EXTENDED
+  PAUSED
+  CANCELLED
+}
+
+enum SlugStatus {
+  CURRENT
+  REDIRECT
+  RESERVED
+}
+
+enum ContactChannelType {
+  WHATSAPP
+  MESSENGER
+  INSTAGRAM
+  EMAIL
+  PHONE
+  WEBSITE
+}
+
+enum ContactValidationStatus {
+  PENDING
+  VALID
+  INVALID
+  REVOKED
+}
+
+enum PublicLocationKind {
+  ONLINE_ONLY
+  CAMPUS_AREA
+  PUBLIC_PICKUP_LANDMARK
+}
+
+enum TaxonomyStatus {
+  ACTIVE
+  RETIRED
+}
+
+enum AttributeValueType {
+  TEXT
+  NUMBER
+  BOOLEAN
+  ENUM
+  JSON
+}
+
+enum PricingMode {
+  FIXED_PRICE
+  PRICE_ON_REQUEST
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  UNAVAILABLE
+  SEASONAL
+  CONTACT_FOR_AVAILABILITY
+}
+
+enum ProductStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum RevisionStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+enum MediaAssetStatus {
+  UPLOADED
+  QUARANTINED
+  SCANNING
+  PROCESSING
+  READY
+  REJECTED
+  DELETION_PENDING
+  DELETED
+}
+
+enum MediaScanResult {
+  PENDING
+  CLEAN
+  MALICIOUS
+  ERROR
+}
+
+enum MediaDerivativeKind {
+  THUMBNAIL
+  CARD
+  DETAIL
+  OPTIMIZED_ORIGINAL
+}
+
+enum MediaPipelineStage {
+  VALIDATE
+  MALWARE_SCAN
+  REENCODE
+  DERIVE
+  PUBLISH
+  DELETE
+}
+
+enum MediaProcessingStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  REJECTED
+}
+
+enum MediaAccessAction {
+  VIEW
+  DOWNLOAD
+  SCAN
+  TRANSFORM
+  DELETE
+}
+
+enum ReportStatus {
+  RECEIVED
+  LINKED_TO_CASE
+  DUPLICATE
+  DISMISSED
+}
+
+enum ModerationCaseStatus {
+  QUEUED
+  IN_REVIEW
+  ACTIONED
+  DISMISSED
+  ESCALATED
+  APPEALED
+  CLOSED
+}
+
+enum ModerationPriority {
+  S0
+  S1
+  S2
+  S3
+}
+
+enum ModerationActionType {
+  HIDE
+  RESTRICT
+  REMOVE
+  RESTORE
+  WARN
+  REQUEST_INFORMATION
+  ESCALATE
+}
+
+enum AppealStatus {
+  SUBMITTED
+  IN_REVIEW
+  UPHELD
+  OVERTURNED
+  WITHDRAWN
+}
+
+enum PolicyScopeType {
+  GLOBAL
+  SHOP_CATEGORY
+  PRODUCT_CATEGORY
+}
+
+enum AuditActorType {
+  ACCOUNT
+  SYSTEM
+}
+
+enum AuditOutcome {
+  SUCCESS
+  DENIED
+  FAILED
+}
+
+enum OutboxDeliveryStatus {
+  PENDING
+  DISPATCHED
+  FAILED
+  DEAD_LETTERED
+}
+
+enum JobExecutionStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  RETRY_WAIT
+  FAILED
+  DEAD_LETTERED
+}
+
+enum JobAttemptStatus {
+  STARTED
+  SUCCEEDED
+  FAILED
+  TIMED_OUT
+}
+
+enum NotificationChannelType {
+  EMAIL
+  IN_APP
+  PUSH
+}
+
+enum NotificationStatus {
+  QUEUED
+  SENT
+  FAILED
+  CANCELLED
+}
+
+enum NotificationDeliveryStatus {
+  QUEUED
+  ACCEPTED
+  DELIVERED
+  BOUNCED
+  FAILED
+}
+
+enum AnalyticsEventType {
+  SHOP_VIEW
+  PRODUCT_VIEW
+  CONTACT_CLICK
+}
+
+enum TrafficClass {
+  HUMAN_LIKELY
+  BOT
+  UNKNOWN
+}
+
+enum AnalyticsAggregationStatus {
+  PENDING
+  AGGREGATED
+  EXCLUDED
+}
+
+// =============================================================================
+// DOMAIN A: IDENTITY & ELIGIBILITY (T01–T08)
+// =============================================================================
+
+/// T01 — Account
+model Account {
+  id              String        @id @default(uuid()) @db.Uuid
+  displayName     String        @map("display_name") @db.VarChar(120)
+  accountStatus   AccountStatus @default(ACTIVE) @map("account_status")
+  /// PROVISIONAL (GAP-07 / OI-003): Pending owner confirmation on Account vs AccountPreference
+  preferredLocale String?       @default("en") @map("preferred_locale") @db.VarChar(20)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  closedAt        DateTime?     @map("closed_at") @db.Timestamptz(6)
+
+  emails                  AccountEmail[]
+  externalIdentityLinks   ExternalIdentityLink[]
+  eligibilityCases        EligibilityCase[]
+  eligibilityChecks       EligibilityCheck[]
+  eligibilityDecisions    EligibilityDecision[]
+  eligibilityReviewNotes  EligibilityReviewNote[]
+  createdShops            Shop[]                       @relation("ShopCreatedBy")
+  memberships             ShopMembership[]             @relation("MembershipAccount")
+  createdMemberships      ShopMembership[]             @relation("MembershipCreatedBy")
+  receivedInvitations     ShopInvitation[]             @relation("InvitationInvitee")
+  sentInvitations         ShopInvitation[]             @relation("InvitationInviter")
+  previousOwnerships      ShopOwnershipHistory[]       @relation("OwnershipPrevious")
+  newOwnerships           ShopOwnershipHistory[]       @relation("OwnershipNew")
+  initiatedOwnerships     ShopOwnershipHistory[]       @relation("OwnershipInitiated")
+  ownerTransitions        OwnerEligibilityTransition[]
+  shopLifecycleEvents     ShopLifecycleEvent[]
+  createdProducts         Product[]
+  submittedRevisions      ProductRevision[]            @relation("RevisionSubmittedBy")
+  decidedRevisions        ProductRevision[]            @relation("RevisionDecidedBy")
+  uploadedMediaAssets     MediaAsset[]
+  mediaAccessEvents       MediaAccessEvent[]
+  moderationReports       ModerationReport[]
+  assignedModerationCases ModerationCase[]
+  moderationActions       ModerationAction[]
+  submittedAppeals        ModerationAppeal[]           @relation("AppealAppellant")
+  reviewedAppeals         ModerationAppeal[]           @relation("AppealReviewer")
+  adminRoleAssignments    AdminRoleAssignment[]        @relation("AdminAccount")
+  grantedAdminRoles       AdminRoleAssignment[]        @relation("AdminAssignedBy")
+  updatedPolicies         PlatformPolicy[]
+  auditEvents             AuditEvent[]
+  notificationPreferences NotificationPreference[]
+  notifications           Notification[]
+  idempotencyRecords      ApiIdempotencyRecord[]
+
+  // Isolated / Provisional Relations
+  localCredential       AccountLocalCredential?
+  sessions                AuthSession[]
+  initiatedTransfers      ShopOwnershipTransfer[]        @relation("TransferInitiator")
+  targetedTransfers       ShopOwnershipTransfer[]        @relation("TransferTarget")
+  clarificationMessages   EligibilityClarification[]
+
+  @@map("account")
+}
+
+/// T02 — AccountEmail
+model AccountEmail {
+  id                 String                  @id @default(uuid()) @db.Uuid
+  accountId          String                  @map("account_id") @db.Uuid
+  emailOriginal      String                  @map("email_original") @db.VarChar(254)
+  emailNormalized    String                  @unique @map("email_normalized") @db.VarChar(254)
+  verificationStatus EmailVerificationStatus @default(PENDING) @map("verification_status")
+  isPrimary          Boolean                 @default(false) @map("is_primary")
+  verifiedAt         DateTime?               @map("verified_at") @db.Timestamptz(6)
+  createdAt          DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  account    Account                      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  challenges EmailVerificationChallenge[]
+
+  @@index([accountId])
+  @@map("account_email")
+}
+
+/// T03 — ExternalIdentityLink
+model ExternalIdentityLink {
+  id              String    @id @default(uuid()) @db.Uuid
+  accountId       String    @map("account_id") @db.Uuid
+  providerKey     String    @map("provider_key") @db.VarChar(80)
+  providerSubject String    @map("provider_subject") @db.VarChar(255)
+  linkedAt        DateTime  @default(now()) @map("linked_at") @db.Timestamptz(6)
+  lastUsedAt      DateTime? @map("last_used_at") @db.Timestamptz(6)
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@unique([providerKey, providerSubject])
+  @@index([accountId])
+  @@map("external_identity_link")
+}
+
+/// T04 — EligibilityCase
+model EligibilityCase {
+  id                String                @id @default(uuid()) @db.Uuid
+  accountId         String                @map("account_id") @db.Uuid
+  caseStatus        EligibilityCaseStatus @default(SUBMITTED) @map("case_status")
+  isCurrent         Boolean               @default(false) @map("is_current")
+  verificationRoute VerificationRoute     @map("verification_route")
+  sourceReference   String?               @map("source_reference") @db.VarChar(255)
+  openedAt          DateTime              @default(now()) @map("opened_at") @db.Timestamptz(6)
+  validFrom         DateTime?             @map("valid_from") @db.Timestamptz(6)
+  validUntil        DateTime?             @map("valid_until") @db.Timestamptz(6)
+  nextRecheckAt     DateTime?             @map("next_recheck_at") @db.Timestamptz(6)
+  closedAt          DateTime?             @map("closed_at") @db.Timestamptz(6)
+
+  account             Account                       @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  checks              EligibilityCheck[]
+  decisions           EligibilityDecision[]
+  evidenceReferences  RestrictedEvidenceReference[]
+  reviewNotes         EligibilityReviewNote[]
+  clarificationThread EligibilityClarification[]
+
+  @@index([accountId, openedAt(sort: Desc)])
+  @@map("eligibility_case")
+}
+
+/// T05 — EligibilityCheck
+model EligibilityCheck {
+  id                 String                 @id @default(uuid()) @db.Uuid
+  eligibilityCaseId  String                 @map("eligibility_case_id") @db.Uuid
+  checkMethod        EligibilityCheckMethod @map("check_method")
+  checkResult        EligibilityCheckResult @map("check_result")
+  sourceCheckedAt    DateTime               @map("source_checked_at") @db.Timestamptz(6)
+  sourceResultCode   String?                @map("source_result_code") @db.VarChar(100)
+  checkedByAccountId String?                @map("checked_by_account_id") @db.Uuid
+  createdAt          DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  eligibilityCase EligibilityCase @relation(fields: [eligibilityCaseId], references: [id], onDelete: Restrict)
+  checkedBy       Account?        @relation(fields: [checkedByAccountId], references: [id], onDelete: Restrict)
+
+  @@index([eligibilityCaseId])
+  @@map("eligibility_check")
+}
+
+/// T06 — EligibilityDecision
+model EligibilityDecision {
+  id                 String                   @id @default(uuid()) @db.Uuid
+  eligibilityCaseId  String                   @map("eligibility_case_id") @db.Uuid
+  decision           EligibilityDecisionValue
+  decisionReasonCode String                   @map("decision_reason_code") @db.VarChar(80)
+  decisionNoteRef    String?                  @map("decision_note_ref") @db.VarChar(255)
+  decidedByAccountId String?                  @map("decided_by_account_id") @db.Uuid
+  decidedAt          DateTime                 @default(now()) @map("decided_at") @db.Timestamptz(6)
+  effectiveUntil     DateTime?                @map("effective_until") @db.Timestamptz(6)
+
+  eligibilityCase EligibilityCase @relation(fields: [eligibilityCaseId], references: [id], onDelete: Restrict)
+  decidedBy       Account?        @relation(fields: [decidedByAccountId], references: [id], onDelete: Restrict)
+
+  @@index([eligibilityCaseId])
+  @@map("eligibility_decision")
+}
+
+/// T07 — RestrictedEvidenceReference
+model RestrictedEvidenceReference {
+  id                String    @id @default(uuid()) @db.Uuid
+  eligibilityCaseId String    @map("eligibility_case_id") @db.Uuid
+  storageObjectRef  String    @map("storage_object_ref") @db.VarChar(500)
+  evidenceType      String    @map("evidence_type") @db.VarChar(80)
+  contentHash       String?   @map("content_hash") @db.Char(64)
+  receivedAt        DateTime  @default(now()) @map("received_at") @db.Timestamptz(6)
+  reviewedAt        DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  purgeAfter        DateTime? @map("purge_after") @db.Timestamptz(6)
+  purgedAt          DateTime? @map("purged_at") @db.Timestamptz(6)
+
+  eligibilityCase EligibilityCase @relation(fields: [eligibilityCaseId], references: [id], onDelete: Restrict)
+
+  @@index([eligibilityCaseId])
+  @@map("restricted_evidence_reference")
+}
+
+/// T08 — EligibilityReviewNote (NEVER exposed to applicant DTOs)
+model EligibilityReviewNote {
+  id                String    @id @default(uuid()) @db.Uuid
+  eligibilityCaseId String    @map("eligibility_case_id") @db.Uuid
+  authorAccountId   String    @map("author_account_id") @db.Uuid
+  noteText          String    @map("note_text") @db.Text
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  redactedAt        DateTime? @map("redacted_at") @db.Timestamptz(6)
+
+  eligibilityCase EligibilityCase @relation(fields: [eligibilityCaseId], references: [id], onDelete: Restrict)
+  author          Account         @relation(fields: [authorAccountId], references: [id], onDelete: Restrict)
+
+  @@index([eligibilityCaseId])
+  @@map("eligibility_review_note")
+}
+
+// =============================================================================
+// DOMAIN B: SHOP, TEAM & LIFECYCLE (T09–T18)
+// =============================================================================
+
+/// T09 — Shop
+model Shop {
+  id                   String     @id @default(uuid()) @db.Uuid
+  primaryCategoryId    String?    @map("primary_category_id") @db.Uuid
+  shopStatus           ShopStatus @default(DRAFT) @map("shop_status")
+  createdByAccountId   String     @map("created_by_account_id") @db.Uuid
+  createdAt            DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  publishedAt          DateTime?  @map("published_at") @db.Timestamptz(6)
+  pausedAt             DateTime?  @map("paused_at") @db.Timestamptz(6)
+  deletionRequestedAt  DateTime?  @map("deletion_requested_at") @db.Timestamptz(6)
+  recoveryDeadlineAt   DateTime?  @map("recovery_deadline_at") @db.Timestamptz(6)
+  permanentlyDeletedAt DateTime?  @map("permanently_deleted_at") @db.Timestamptz(6)
+  rowVersion           BigInt     @default(1) @map("row_version")
+
+  primaryCategory       ShopCategory?                @relation("PrimaryShopCategory", fields: [primaryCategoryId], references: [id], onDelete: Restrict)
+  createdBy             Account                      @relation("ShopCreatedBy", fields: [createdByAccountId], references: [id], onDelete: Restrict)
+  profile               ShopProfile?
+  memberships           ShopMembership[]
+  invitations           ShopInvitation[]
+  ownershipHistory      ShopOwnershipHistory[]
+  ownershipTransfers    ShopOwnershipTransfer[]
+  eligibilityTransition OwnerEligibilityTransition[]
+  lifecycleEvents       ShopLifecycleEvent[]
+  slugHistory           ShopSlugHistory[]
+  contactMethods        ShopContactMethod[]
+  publicLocation        ShopPublicLocation?
+  secondaryCategories   ShopSecondaryCategory[]
+  products              Product[]
+  mediaAssets           MediaAsset[]
+  moderationReports     ModerationReport[]
+  moderationCases       ModerationCase[]
+  analyticsEvents       AnalyticsEvent[]
+  dailyAggregates       ShopDailyAggregate[]
+
+  @@index([shopStatus, primaryCategoryId, createdAt(sort: Desc)])
+  @@map("shop")
+}
+
+/// T10 — ShopProfile
+model ShopProfile {
+  shopId              String   @id @map("shop_id") @db.Uuid
+  displayName         String   @map("display_name") @db.VarChar(120)
+  tagline             String?  @db.VarChar(160)
+  description         String?  @db.Text
+  contentLanguageCode String?  @default("en") @map("content_language_code") @db.VarChar(35)
+  logoMediaAssetId    String?  @map("logo_media_asset_id") @db.Uuid
+  coverMediaAssetId   String?  @map("cover_media_asset_id") @db.Uuid
+  brandColor          String?  @map("brand_color") @db.Char(7)
+  publicSectionsConfig Json    @default("{}") @map("public_sections_config") @db.JsonB
+  updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  shop       Shop        @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  logoAsset  MediaAsset? @relation("ShopLogoAsset", fields: [logoMediaAssetId], references: [id], onDelete: SetNull)
+  coverAsset MediaAsset? @relation("ShopCoverAsset", fields: [coverMediaAssetId], references: [id], onDelete: SetNull)
+
+  @@map("shop_profile")
+}
+
+/// T11 — ShopMembership
+model ShopMembership {
+  id                 String           @id @default(uuid()) @db.Uuid
+  shopId             String           @map("shop_id") @db.Uuid
+  accountId          String           @map("account_id") @db.Uuid
+  shopRole           ShopRole         @map("shop_role")
+  membershipStatus   MembershipStatus @default(ACTIVE) @map("membership_status")
+  joinedAt           DateTime         @default(now()) @map("joined_at") @db.Timestamptz(6)
+  endedAt            DateTime?        @map("ended_at") @db.Timestamptz(6)
+  createdByAccountId String           @map("created_by_account_id") @db.Uuid
+
+  shop               Shop                    @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  account            Account                 @relation("MembershipAccount", fields: [accountId], references: [id], onDelete: Restrict)
+  createdBy          Account                 @relation("MembershipCreatedBy", fields: [createdByAccountId], references: [id], onDelete: Restrict)
+  ownershipTransfers ShopOwnershipTransfer[]
+
+  @@index([shopId, membershipStatus])
+  @@index([accountId, membershipStatus])
+  @@map("shop_membership")
+}
+
+/// T12 — ShopInvitation
+model ShopInvitation {
+  id                   String           @id @default(uuid()) @db.Uuid
+  shopId               String           @map("shop_id") @db.Uuid
+  invitedAccountId     String?          @map("invited_account_id") @db.Uuid
+  /// PROVISIONAL (GAP-05): Optional hashed email when account does not exist yet
+  invitedEmailHash     String?          @map("invited_email_hash") @db.Char(64)
+  invitedByAccountId   String           @map("invited_by_account_id") @db.Uuid
+  invitationTokenHash  String           @unique @map("invitation_token_hash") @db.Char(64)
+  invitedRole          InvitationRole   @map("invited_role")
+  invitationStatus     InvitationStatus @default(PENDING) @map("invitation_status")
+  createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt            DateTime         @map("expires_at") @db.Timestamptz(6)
+  respondedAt          DateTime?        @map("responded_at") @db.Timestamptz(6)
+
+  shop           Shop     @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  invitedAccount Account? @relation("InvitationInvitee", fields: [invitedAccountId], references: [id], onDelete: Restrict)
+  invitedBy      Account  @relation("InvitationInviter", fields: [invitedByAccountId], references: [id], onDelete: Restrict)
+
+  @@index([invitedAccountId, expiresAt])
+  @@index([shopId, invitationStatus])
+  @@map("shop_invitation")
+}
+
+/// T13 — ShopOwnershipHistory (Append-only completed ownership record)
+model ShopOwnershipHistory {
+  id                     String   @id @default(uuid()) @db.Uuid
+  shopId                 String   @map("shop_id") @db.Uuid
+  previousOwnerAccountId String?  @map("previous_owner_account_id") @db.Uuid
+  newOwnerAccountId      String   @map("new_owner_account_id") @db.Uuid
+  initiatedByAccountId   String   @map("initiated_by_account_id") @db.Uuid
+  effectiveAt            DateTime @default(now()) @map("effective_at") @db.Timestamptz(6)
+  reasonCode             String   @map("reason_code") @db.VarChar(80)
+
+  shop          Shop     @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  previousOwner Account? @relation("OwnershipPrevious", fields: [previousOwnerAccountId], references: [id], onDelete: Restrict)
+  newOwner      Account  @relation("OwnershipNew", fields: [newOwnerAccountId], references: [id], onDelete: Restrict)
+  initiatedBy   Account  @relation("OwnershipInitiated", fields: [initiatedByAccountId], references: [id], onDelete: Restrict)
+
+  @@index([shopId, effectiveAt(sort: Desc)])
+  @@map("shop_ownership_history")
+}
+
+/// T14 — OwnerEligibilityTransition (60-day graduation/ineligibility grace)
+model OwnerEligibilityTransition {
+  id               String                @id @default(uuid()) @db.Uuid
+  shopId           String                @map("shop_id") @db.Uuid
+  ownerAccountId   String                @map("owner_account_id") @db.Uuid
+  triggerType      TransitionTriggerType @map("trigger_type")
+  triggerSource    String                @map("trigger_source") @db.VarChar(100)
+  triggeredAt      DateTime              @default(now()) @map("triggered_at") @db.Timestamptz(6)
+  graceDeadlineAt  DateTime              @map("grace_deadline_at") @db.Timestamptz(6)
+  transitionStatus TransitionStatus      @default(OPEN) @map("transition_status")
+  resolvedAt       DateTime?             @map("resolved_at") @db.Timestamptz(6)
+  resolutionReason String?               @map("resolution_reason") @db.VarChar(100)
+
+  shop  Shop    @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  owner Account @relation(fields: [ownerAccountId], references: [id], onDelete: Restrict)
+
+  @@index([shopId, transitionStatus])
+  @@index([graceDeadlineAt])
+  @@map("owner_eligibility_transition")
+}
+
+/// T15 — ShopLifecycleEvent
+model ShopLifecycleEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  shopId         String   @map("shop_id") @db.Uuid
+  fromStatus     String?  @map("from_status") @db.VarChar(40)
+  toStatus       String   @map("to_status") @db.VarChar(40)
+  actorAccountId String?  @map("actor_account_id") @db.Uuid
+  reasonCode     String   @map("reason_code") @db.VarChar(80)
+  occurredAt     DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  correlationId  String?  @map("correlation_id") @db.Uuid
+
+  shop  Shop     @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  actor Account? @relation(fields: [actorAccountId], references: [id], onDelete: Restrict)
+
+  @@index([shopId, occurredAt(sort: Desc)])
+  @@map("shop_lifecycle_event")
+}
+
+/// T16 — ShopSlugHistory
+model ShopSlugHistory {
+  id               String     @id @default(uuid()) @db.Uuid
+  shopId           String     @map("shop_id") @db.Uuid
+  slug             String     @db.VarChar(80)
+  normalizedSlug   String     @unique @map("normalized_slug") @db.VarChar(80)
+  slugStatus       SlugStatus @default(CURRENT) @map("slug_status")
+  redirectToSlugId String?    @map("redirect_to_slug_id") @db.Uuid
+  isCurrent        Boolean    @default(true) @map("is_current")
+  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  releasedAt       DateTime?  @map("released_at") @db.Timestamptz(6)
+
+  shop       Shop              @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  redirectTo ShopSlugHistory?  @relation("SlugRedirect", fields: [redirectToSlugId], references: [id], onDelete: SetNull)
+  redirects  ShopSlugHistory[] @relation("SlugRedirect")
+
+  @@index([shopId, isCurrent])
+  @@map("shop_slug_history")
+}
+
+/// T17 — ShopContactMethod
+model ShopContactMethod {
+  id                    String                  @id @default(uuid()) @db.Uuid
+  shopId                String                  @map("shop_id") @db.Uuid
+  channelType           ContactChannelType      @map("channel_type")
+  /// PROVISIONAL (GAP-19): Optional human-friendly label from AddShopContactRequest
+  displayLabel          String?                 @map("display_label") @db.VarChar(80)
+  destinationInput      String                  @map("destination_input") @db.VarChar(500)
+  destinationNormalized String                  @map("destination_normalized") @db.VarChar(500)
+  validationStatus      ContactValidationStatus @default(VALID) @map("validation_status")
+  isPublic              Boolean                 @default(true) @map("is_public")
+  displayOrder          Int                     @default(0) @map("display_order") @db.SmallInt
+  validatedAt           DateTime?               @map("validated_at") @db.Timestamptz(6)
+  createdAt             DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  shop              Shop               @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  moderationReports ModerationReport[]
+  moderationCases   ModerationCase[]
+  analyticsEvents   AnalyticsEvent[]
+
+  @@unique([shopId, channelType, destinationNormalized])
+  @@index([shopId, isPublic, displayOrder])
+  @@map("shop_contact_method")
+}
+
+/// T18 — ShopPublicLocation
+model ShopPublicLocation {
+  id           String             @id @default(uuid()) @db.Uuid
+  shopId       String             @unique @map("shop_id") @db.Uuid
+  locationKind PublicLocationKind @map("location_kind")
+  publicLabel  String?            @map("public_label") @db.VarChar(160)
+  isVisible    Boolean            @default(true) @map("is_visible")
+  updatedAt    DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Restrict)
+
+  @@map("shop_public_location")
+}
+
+// =============================================================================
+// DOMAIN C: TAXONOMY, CATALOGUE & REVISIONS (T19–T28)
+// =============================================================================
+
+/// T19 — ShopCategory
+model ShopCategory {
+  id               String         @id @default(uuid()) @db.Uuid
+  parentCategoryId String?        @map("parent_category_id") @db.Uuid
+  categoryKey      String         @unique @map("category_key") @db.VarChar(80)
+  nameEn           String         @map("name_en") @db.VarChar(120)
+  nameBn           String?        @map("name_bn") @db.VarChar(120)
+  categoryStatus   TaxonomyStatus @default(ACTIVE) @map("category_status")
+  sortOrder        Int            @default(0) @map("sort_order")
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  parent         ShopCategory?           @relation("ShopCategoryHierarchy", fields: [parentCategoryId], references: [id], onDelete: Restrict)
+  children       ShopCategory[]          @relation("ShopCategoryHierarchy")
+  primaryShops   Shop[]                  @relation("PrimaryShopCategory")
+  secondaryShops ShopSecondaryCategory[]
+
+  @@map("shop_category")
+}
+
+/// T20 — ShopSecondaryCategory
+model ShopSecondaryCategory {
+  shopId         String   @map("shop_id") @db.Uuid
+  shopCategoryId String   @map("shop_category_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  shop         Shop         @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  shopCategory ShopCategory @relation(fields: [shopCategoryId], references: [id], onDelete: Restrict)
+
+  @@id([shopId, shopCategoryId])
+  @@map("shop_secondary_category")
+}
+
+/// T21 — ProductCategory
+model ProductCategory {
+  id               String         @id @default(uuid()) @db.Uuid
+  parentCategoryId String?        @map("parent_category_id") @db.Uuid
+  categoryKey      String         @unique @map("category_key") @db.VarChar(80)
+  nameEn           String         @map("name_en") @db.VarChar(120)
+  nameBn           String?        @map("name_bn") @db.VarChar(120)
+  categoryStatus   TaxonomyStatus @default(ACTIVE) @map("category_status")
+  sortOrder        Int            @default(0) @map("sort_order")
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  parent               ProductCategory?             @relation("ProductCategoryHierarchy", fields: [parentCategoryId], references: [id], onDelete: Restrict)
+  children             ProductCategory[]            @relation("ProductCategoryHierarchy")
+  attributeDefinitions ProductAttributeDefinition[]
+  products             Product[]
+
+  @@map("product_category")
+}
+
+/// T22 — ProductAttributeDefinition
+model ProductAttributeDefinition {
+  id                String             @id @default(uuid()) @db.Uuid
+  productCategoryId String             @map("product_category_id") @db.Uuid
+  attributeKey      String             @map("attribute_key") @db.VarChar(80)
+  labelEn           String             @map("label_en") @db.VarChar(120)
+  labelBn           String?            @map("label_bn") @db.VarChar(120)
+  valueType         AttributeValueType @map("value_type")
+  isRequired        Boolean            @default(false) @map("is_required")
+  validationConfig  Json?              @map("validation_config") @db.JsonB
+  isActive          Boolean            @default(true) @map("is_active")
+
+  productCategory ProductCategory         @relation(fields: [productCategoryId], references: [id], onDelete: Restrict)
+  attributeValues ProductAttributeValue[]
+
+  @@unique([productCategoryId, attributeKey])
+  @@map("product_attribute_definition")
+}
+
+/// T23 — ProductTag
+model ProductTag {
+  id        String         @id @default(uuid()) @db.Uuid
+  tagKey    String         @unique @map("tag_key") @db.VarChar(80)
+  nameEn    String         @map("name_en") @db.VarChar(100)
+  nameBn    String?        @map("name_bn") @db.VarChar(100)
+  tagStatus TaxonomyStatus @default(ACTIVE) @map("tag_status")
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  assignments ProductTagAssignment[]
+
+  @@map("product_tag")
+}
+
+/// T24 — ProductTagAssignment
+model ProductTagAssignment {
+  productId    String   @map("product_id") @db.Uuid
+  productTagId String   @map("product_tag_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productTag ProductTag @relation(fields: [productTagId], references: [id], onDelete: Restrict)
+
+  @@id([productId, productTagId])
+  @@map("product_tag_assignment")
+}
+
+/// T25 — Product (No stock, checkout, or order fields — DATA-015, DATA-016)
+model Product {
+  id                  String             @id @default(uuid()) @db.Uuid
+  shopId              String             @map("shop_id") @db.Uuid
+  productCategoryId   String             @map("product_category_id") @db.Uuid
+  title               String             @db.VarChar(160)
+  shortDescription    String             @map("short_description") @db.VarChar(280)
+  contentLanguageCode String?            @default("en") @map("content_language_code") @db.VarChar(35)
+  description         String?            @db.Text
+  pricingMode         PricingMode        @map("pricing_mode")
+  basePrice           Decimal?           @map("base_price") @db.Decimal(12, 2)
+  currencyCode        String             @default("BDT") @map("currency_code") @db.Char(3)
+  availabilityStatus  AvailabilityStatus @default(AVAILABLE) @map("availability_status")
+  productStatus       ProductStatus      @default(DRAFT) @map("product_status")
+  publishedVersion    Int                @default(0) @map("published_version")
+  publishedAt         DateTime?          @map("published_at") @db.Timestamptz(6)
+  archivedAt          DateTime?          @map("archived_at") @db.Timestamptz(6)
+  createdByAccountId  String             @map("created_by_account_id") @db.Uuid
+  createdAt           DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  rowVersion          BigInt             @default(1) @map("row_version")
+
+  shop              Shop                    @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  productCategory   ProductCategory         @relation(fields: [productCategoryId], references: [id], onDelete: Restrict)
+  createdBy         Account                 @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+  variants          ProductVariant[]
+  attributeValues   ProductAttributeValue[]
+  tagAssignments    ProductTagAssignment[]
+  revisions         ProductRevision[]
+  media             ProductMedia[]
+  moderationReports ModerationReport[]
+  moderationCases   ModerationCase[]
+  analyticsEvents   AnalyticsEvent[]
+  dailyAggregates   ProductDailyAggregate[]
+
+  @@index([shopId, productStatus, updatedAt(sort: Desc)])
+  @@index([productCategoryId, productStatus, publishedAt(sort: Desc)])
+  @@map("product")
+}
+
+/// T26 — ProductVariant (Price override only; NO inventory quantity)
+model ProductVariant {
+  id            String   @id @default(uuid()) @db.Uuid
+  productId     String   @map("product_id") @db.Uuid
+  variantLabel  String   @map("variant_label") @db.VarChar(120)
+  optionValues  Json     @map("option_values") @db.JsonB
+  priceOverride Decimal? @map("price_override") @db.Decimal(12, 2)
+  displayOrder  Int      @default(0) @map("display_order") @db.SmallInt
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([productId, displayOrder])
+  @@map("product_variant")
+}
+
+/// T27 — ProductAttributeValue
+model ProductAttributeValue {
+  id                    String   @id @default(uuid()) @db.Uuid
+  productId             String   @map("product_id") @db.Uuid
+  attributeDefinitionId String   @map("attribute_definition_id") @db.Uuid
+  valueText             String?  @map("value_text") @db.Text
+  valueNumber           Decimal? @map("value_number") @db.Decimal(18, 4)
+  valueBoolean          Boolean? @map("value_boolean")
+  valueJson             Json?    @map("value_json") @db.JsonB
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  product             Product                    @relation(fields: [productId], references: [id], onDelete: Restrict)
+  attributeDefinition ProductAttributeDefinition @relation(fields: [attributeDefinitionId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, attributeDefinitionId])
+  @@map("product_attribute_value")
+}
+
+/// T28 — ProductRevision
+model ProductRevision {
+  id                        String         @id @default(uuid()) @db.Uuid
+  productId                 String         @map("product_id") @db.Uuid
+  submittedByAccountId      String         @map("submitted_by_account_id") @db.Uuid
+  basePublishedVersion      Int            @map("base_published_version")
+  payloadSchemaVersion      Int            @default(1) @map("payload_schema_version")
+  proposedSnapshot          Json           @map("proposed_snapshot") @db.JsonB
+  revisionStatus            RevisionStatus @default(PENDING) @map("revision_status")
+  submittedAt               DateTime?      @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  decidedByAccountId        String?        @map("decided_by_account_id") @db.Uuid
+  decidedAt                 DateTime?      @map("decided_at") @db.Timestamptz(6)
+  decisionReason            String?        @map("decision_reason") @db.VarChar(500)
+  resultingPublishedVersion Int?           @map("resulting_published_version")
+
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  submittedBy Account  @relation("RevisionSubmittedBy", fields: [submittedByAccountId], references: [id], onDelete: Restrict)
+  decidedBy   Account? @relation("RevisionDecidedBy", fields: [decidedByAccountId], references: [id], onDelete: Restrict)
+
+  @@index([productId, submittedAt(sort: Desc)])
+  @@map("product_revision")
+}
+
+// =============================================================================
+// DOMAIN D: MEDIA & ASSET SAFETY (T29–T33)
+// =============================================================================
+
+/// T29 — MediaAsset (Private quarantine until scan + processing pass)
+model MediaAsset {
+  id                  String           @id @default(uuid()) @db.Uuid
+  uploadedByAccountId String           @map("uploaded_by_account_id") @db.Uuid
+  shopId              String?          @map("shop_id") @db.Uuid
+  storageProviderKey  String           @map("storage_provider_key") @db.VarChar(80)
+  bucketKey           String           @map("bucket_key") @db.VarChar(500)
+  originalFilename    String?          @map("original_filename") @db.VarChar(255)
+  declaredMimeType    String?          @map("declared_mime_type") @db.VarChar(120)
+  detectedMimeType    String?          @map("detected_mime_type") @db.VarChar(120)
+  fileSizeBytes       BigInt           @map("file_size_bytes")
+  sha256Checksum      String           @map("sha256_checksum") @db.Char(64)
+  widthPx             Int?             @map("width_px")
+  heightPx            Int?             @map("height_px")
+  assetStatus         MediaAssetStatus @default(QUARANTINED) @map("asset_status")
+  scanResult          MediaScanResult? @default(PENDING) @map("scan_result")
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  approvedAt          DateTime?        @map("approved_at") @db.Timestamptz(6)
+  deletedAt           DateTime?        @map("deleted_at") @db.Timestamptz(6)
+
+  uploadedBy        Account              @relation(fields: [uploadedByAccountId], references: [id], onDelete: Restrict)
+  shop              Shop?                @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  derivatives       MediaDerivative[]
+  processingJobs    MediaProcessingJob[]
+  accessEvents      MediaAccessEvent[]
+  productMedia      ProductMedia[]
+  shopLogoRefs      ShopProfile[]        @relation("ShopLogoAsset")
+  shopCoverRefs     ShopProfile[]        @relation("ShopCoverAsset")
+  moderationReports ModerationReport[]
+  moderationCases   ModerationCase[]
+
+  @@unique([storageProviderKey, bucketKey])
+  @@index([shopId, assetStatus, createdAt(sort: Desc)])
+  @@map("media_asset")
+}
+
+/// T30 — MediaDerivative
+model MediaDerivative {
+  id               String              @id @default(uuid()) @db.Uuid
+  mediaAssetId     String              @map("media_asset_id") @db.Uuid
+  derivativeKind   MediaDerivativeKind @map("derivative_kind")
+  storageObjectKey String              @unique @map("storage_object_key") @db.VarChar(500)
+  mimeType         String              @map("mime_type") @db.VarChar(120)
+  fileSizeBytes    BigInt              @map("file_size_bytes")
+  widthPx          Int                 @map("width_px")
+  heightPx         Int                 @map("height_px")
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  mediaAsset MediaAsset @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+
+  @@index([mediaAssetId])
+  @@map("media_derivative")
+}
+
+/// T31 — MediaProcessingJob
+model MediaProcessingJob {
+  id                      String                @id @default(uuid()) @db.Uuid
+  mediaAssetId            String                @map("media_asset_id") @db.Uuid
+  jobExecutionId          String?               @unique @map("job_execution_id") @db.Uuid
+  pipelineStage           MediaPipelineStage    @map("pipeline_stage")
+  processingStatus        MediaProcessingStatus @default(QUEUED) @map("processing_status")
+  scannerName             String?               @map("scanner_name") @db.VarChar(120)
+  scannerSignatureVersion String?               @map("scanner_signature_version") @db.VarChar(120)
+  startedAt               DateTime?             @map("started_at") @db.Timestamptz(6)
+  completedAt             DateTime?             @map("completed_at") @db.Timestamptz(6)
+  failureCode             String?               @map("failure_code") @db.VarChar(100)
+
+  mediaAsset   MediaAsset    @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+  jobExecution JobExecution? @relation(fields: [jobExecutionId], references: [id], onDelete: SetNull)
+
+  @@index([processingStatus, startedAt])
+  @@map("media_processing_job")
+}
+
+/// T32 — MediaAccessEvent
+model MediaAccessEvent {
+  id             String            @id @default(uuid()) @db.Uuid
+  mediaAssetId   String            @map("media_asset_id") @db.Uuid
+  actorAccountId String?           @map("actor_account_id") @db.Uuid
+  accessPurpose  String            @map("access_purpose") @db.VarChar(80)
+  accessAction   MediaAccessAction @map("access_action")
+  occurredAt     DateTime          @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  correlationId  String?           @map("correlation_id") @db.Uuid
+
+  mediaAsset MediaAsset @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+  actor      Account?   @relation(fields: [actorAccountId], references: [id], onDelete: Restrict)
+
+  @@index([mediaAssetId, occurredAt(sort: Desc)])
+  @@index([actorAccountId, occurredAt(sort: Desc)])
+  @@map("media_access_event")
+}
+
+/// T33 — ProductMedia
+model ProductMedia {
+  productId    String   @map("product_id") @db.Uuid
+  mediaAssetId String   @map("media_asset_id") @db.Uuid
+  displayOrder Int      @default(0) @map("display_order") @db.SmallInt
+  altText      String   @map("alt_text") @db.VarChar(180)
+  isPrimary    Boolean  @default(false) @map("is_primary")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+  mediaAsset MediaAsset @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+
+  @@id([productId, mediaAssetId])
+  @@map("product_media")
+}
+
+// =============================================================================
+// DOMAIN E: TRUST, ADMINISTRATION & POLICY (T34–T43)
+// =============================================================================
+
+/// T34 — ModerationReport
+model ModerationReport {
+  id                    String       @id @default(uuid()) @db.Uuid
+  reporterAccountId     String?      @map("reporter_account_id") @db.Uuid
+  moderationCaseId      String?      @map("moderation_case_id") @db.Uuid
+  targetShopId          String?      @map("target_shop_id") @db.Uuid
+  targetProductId       String?      @map("target_product_id") @db.Uuid
+  targetContactMethodId String?      @map("target_contact_method_id") @db.Uuid
+  targetMediaAssetId    String?      @map("target_media_asset_id") @db.Uuid
+  reportReasonCode      String       @map("report_reason_code") @db.VarChar(80)
+  reportDetails         String?      @map("report_details") @db.Text
+  reportStatus          ReportStatus @default(RECEIVED) @map("report_status")
+  createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  reporter            Account?           @relation(fields: [reporterAccountId], references: [id], onDelete: Restrict)
+  moderationCase      ModerationCase?    @relation(fields: [moderationCaseId], references: [id], onDelete: SetNull)
+  targetShop          Shop?              @relation(fields: [targetShopId], references: [id], onDelete: Restrict)
+  targetProduct       Product?           @relation(fields: [targetProductId], references: [id], onDelete: Restrict)
+  targetContactMethod ShopContactMethod? @relation(fields: [targetContactMethodId], references: [id], onDelete: Restrict)
+  targetMediaAsset    MediaAsset?        @relation(fields: [targetMediaAssetId], references: [id], onDelete: Restrict)
+
+  @@index([moderationCaseId])
+  @@map("moderation_report")
+}
+
+/// T35 — ModerationCase
+model ModerationCase {
+  id                     String               @id @default(uuid()) @db.Uuid
+  targetShopId           String?              @map("target_shop_id") @db.Uuid
+  targetProductId        String?              @map("target_product_id") @db.Uuid
+  targetContactMethodId  String?              @map("target_contact_method_id") @db.Uuid
+  targetMediaAssetId     String?              @map("target_media_asset_id") @db.Uuid
+  assignedAdminAccountId String?              @map("assigned_admin_account_id") @db.Uuid
+  caseStatus             ModerationCaseStatus @default(QUEUED) @map("case_status")
+  priority               ModerationPriority   @default(S2)
+  openedAt               DateTime             @default(now()) @map("opened_at") @db.Timestamptz(6)
+  closedAt               DateTime?            @map("closed_at") @db.Timestamptz(6)
+
+  targetShop          Shop?              @relation(fields: [targetShopId], references: [id], onDelete: Restrict)
+  targetProduct       Product?           @relation(fields: [targetProductId], references: [id], onDelete: Restrict)
+  targetContactMethod ShopContactMethod? @relation(fields: [targetContactMethodId], references: [id], onDelete: Restrict)
+  targetMediaAsset    MediaAsset?        @relation(fields: [targetMediaAssetId], references: [id], onDelete: Restrict)
+  assignedAdmin       Account?           @relation(fields: [assignedAdminAccountId], references: [id], onDelete: Restrict)
+  reports             ModerationReport[]
+  actions             ModerationAction[]
+  appeals             ModerationAppeal[]
+
+  @@index([caseStatus, priority, openedAt])
+  @@index([assignedAdminAccountId, caseStatus])
+  @@map("moderation_case")
+}
+
+/// T36 — ModerationAction
+model ModerationAction {
+  id               String               @id @default(uuid()) @db.Uuid
+  moderationCaseId String               @map("moderation_case_id") @db.Uuid
+  adminAccountId   String               @map("admin_account_id") @db.Uuid
+  actionType       ModerationActionType @map("action_type")
+  reasonCode       String               @map("reason_code") @db.VarChar(80)
+  actionNote       String?              @map("action_note") @db.Text
+  effectiveAt      DateTime             @default(now()) @map("effective_at") @db.Timestamptz(6)
+  expiresAt        DateTime?            @map("expires_at") @db.Timestamptz(6)
+
+  moderationCase ModerationCase @relation(fields: [moderationCaseId], references: [id], onDelete: Restrict)
+  admin          Account        @relation(fields: [adminAccountId], references: [id], onDelete: Restrict)
+
+  @@index([moderationCaseId])
+  @@map("moderation_action")
+}
+
+/// T37 — ModerationAppeal
+model ModerationAppeal {
+  id                   String       @id @default(uuid()) @db.Uuid
+  moderationCaseId     String       @map("moderation_case_id") @db.Uuid
+  appellantAccountId   String       @map("appellant_account_id") @db.Uuid
+  appealReason         String       @map("appeal_reason") @db.Text
+  appealStatus         AppealStatus @default(SUBMITTED) @map("appeal_status")
+  reviewedByAccountId  String?      @map("reviewed_by_account_id") @db.Uuid
+  /// PROVISIONAL (GAP-04): Decision rationale field
+  decisionReason       String?      @map("decision_reason") @db.VarChar(500)
+  submittedAt          DateTime     @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  decidedAt            DateTime?    @map("decided_at") @db.Timestamptz(6)
+
+  moderationCase ModerationCase             @relation(fields: [moderationCaseId], references: [id], onDelete: Restrict)
+  appellant      Account                    @relation("AppealAppellant", fields: [appellantAccountId], references: [id], onDelete: Restrict)
+  reviewedBy     Account?                   @relation("AppealReviewer", fields: [reviewedByAccountId], references: [id], onDelete: Restrict)
+  evidenceLinks  ModerationAppealEvidence[]
+
+  @@index([moderationCaseId])
+  @@map("moderation_appeal")
+}
+
+/// T38 — AdminRole
+model AdminRole {
+  id           String  @id @default(uuid()) @db.Uuid
+  roleKey      String  @unique @map("role_key") @db.VarChar(60)
+  roleName     String  @map("role_name") @db.VarChar(120)
+  isPrivileged Boolean @default(true) @map("is_privileged")
+  isActive     Boolean @default(true) @map("is_active")
+
+  rolePermissions AdminRolePermission[]
+  assignments     AdminRoleAssignment[]
+
+  @@map("admin_role")
+}
+
+/// T39 — AdminPermission
+model AdminPermission {
+  id            String @id @default(uuid()) @db.Uuid
+  permissionKey String @unique @map("permission_key") @db.VarChar(100)
+  description   String @db.VarChar(255)
+  resourceScope String @map("resource_scope") @db.VarChar(60)
+
+  rolePermissions AdminRolePermission[]
+
+  @@map("admin_permission")
+}
+
+/// T40 — AdminRolePermission
+model AdminRolePermission {
+  adminRoleId       String   @map("admin_role_id") @db.Uuid
+  adminPermissionId String   @map("admin_permission_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  adminRole       AdminRole       @relation(fields: [adminRoleId], references: [id], onDelete: Restrict)
+  adminPermission AdminPermission @relation(fields: [adminPermissionId], references: [id], onDelete: Restrict)
+
+  @@id([adminRoleId, adminPermissionId])
+  @@map("admin_role_permission")
+}
+
+/// T41 — AdminRoleAssignment
+model AdminRoleAssignment {
+  id                  String    @id @default(uuid()) @db.Uuid
+  accountId           String    @map("account_id") @db.Uuid
+  adminRoleId         String    @map("admin_role_id") @db.Uuid
+  assignedByAccountId String    @map("assigned_by_account_id") @db.Uuid
+  assignedAt          DateTime  @default(now()) @map("assigned_at") @db.Timestamptz(6)
+  validUntil          DateTime? @map("valid_until") @db.Timestamptz(6)
+  revokedAt           DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  account    Account   @relation("AdminAccount", fields: [accountId], references: [id], onDelete: Restrict)
+  adminRole  AdminRole @relation(fields: [adminRoleId], references: [id], onDelete: Restrict)
+  assignedBy Account   @relation("AdminAssignedBy", fields: [assignedByAccountId], references: [id], onDelete: Restrict)
+
+  @@index([accountId, revokedAt, validUntil])
+  @@map("admin_role_assignment")
+}
+
+/// T42 — PlatformPolicy
+model PlatformPolicy {
+  id                 String          @id @default(uuid()) @db.Uuid
+  policyKey          String          @map("policy_key") @db.VarChar(100)
+  scopeType          PolicyScopeType @default(GLOBAL) @map("scope_type")
+  scopeId            String?         @map("scope_id") @db.Uuid
+  policyValue        Json            @map("policy_value") @db.JsonB
+  version            Int             @default(1)
+  effectiveFrom      DateTime        @default(now()) @map("effective_from") @db.Timestamptz(6)
+  effectiveUntil     DateTime?       @map("effective_until") @db.Timestamptz(6)
+  updatedByAccountId String          @map("updated_by_account_id") @db.Uuid
+
+  updatedBy Account @relation(fields: [updatedByAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([policyKey, scopeType, version])
+  @@map("platform_policy")
+}
+
+/// T43 — AuditEvent (Append-only)
+model AuditEvent {
+  id                String         @id @default(uuid()) @db.Uuid
+  actorType         AuditActorType @map("actor_type")
+  actorAccountId    String?        @map("actor_account_id") @db.Uuid
+  actorRoleSnapshot String?        @map("actor_role_snapshot") @db.VarChar(80)
+  actionKey         String         @map("action_key") @db.VarChar(120)
+  targetType        String         @map("target_type") @db.VarChar(80)
+  targetId          String?        @map("target_id") @db.Uuid
+  reasonCode        String?        @map("reason_code") @db.VarChar(80)
+  outcome           AuditOutcome   @default(SUCCESS)
+  correlationId     String?        @map("correlation_id") @db.Uuid
+  eventAt           DateTime       @default(now()) @map("event_at") @db.Timestamptz(6)
+  redactedMetadata  Json?          @map("redacted_metadata") @db.JsonB
+
+  actor Account? @relation(fields: [actorAccountId], references: [id], onDelete: Restrict)
+
+  @@index([eventAt(sort: Desc)])
+  @@index([actorAccountId, eventAt(sort: Desc)])
+  @@index([targetType, targetId, eventAt(sort: Desc)])
+  @@map("audit_event")
+}
+
+// =============================================================================
+// DOMAIN F: OPERATIONS, NOTIFICATIONS & ANALYTICS (T44–T53)
+// =============================================================================
+
+/// T44 — OutboxEvent
+model OutboxEvent {
+  id             String               @id @default(uuid()) @db.Uuid
+  eventKey       String               @unique @map("event_key") @db.Uuid
+  aggregateType  String               @map("aggregate_type") @db.VarChar(80)
+  aggregateId    String               @map("aggregate_id") @db.Uuid
+  eventType      String               @map("event_type") @db.VarChar(120)
+  payloadVersion Int                  @default(1) @map("payload_version")
+  payloadMinimal Json                 @map("payload_minimal") @db.JsonB
+  deliveryStatus OutboxDeliveryStatus @default(PENDING) @map("delivery_status")
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  dispatchedAt   DateTime?            @map("dispatched_at") @db.Timestamptz(6)
+
+  jobExecutions JobExecution[]
+
+  @@index([deliveryStatus, createdAt])
+  @@map("outbox_event")
+}
+
+/// T45 — JobExecution
+model JobExecution {
+  id             String             @id @default(uuid()) @db.Uuid
+  outboxEventId  String?            @map("outbox_event_id") @db.Uuid
+  jobType        String             @map("job_type") @db.VarChar(100)
+  idempotencyKey String             @unique @map("idempotency_key") @db.VarChar(180)
+  jobStatus      JobExecutionStatus @default(QUEUED) @map("job_status")
+  attemptCount   Int                @default(0) @map("attempt_count")
+  scheduledAt    DateTime           @default(now()) @map("scheduled_at") @db.Timestamptz(6)
+  startedAt      DateTime?          @map("started_at") @db.Timestamptz(6)
+  completedAt    DateTime?          @map("completed_at") @db.Timestamptz(6)
+  lastErrorCode  String?            @map("last_error_code") @db.VarChar(100)
+
+  outboxEvent        OutboxEvent?          @relation(fields: [outboxEventId], references: [id], onDelete: SetNull)
+  attempts           JobExecutionAttempt[]
+  mediaProcessingJob MediaProcessingJob?
+
+  @@index([jobStatus, scheduledAt])
+  @@map("job_execution")
+}
+
+/// T46 — JobExecutionAttempt
+model JobExecutionAttempt {
+  id             String           @id @default(uuid()) @db.Uuid
+  jobExecutionId String           @map("job_execution_id") @db.Uuid
+  attemptNumber  Int              @map("attempt_number") @db.SmallInt
+  workerIdentity String?          @map("worker_identity") @db.VarChar(120)
+  attemptStatus  JobAttemptStatus @map("attempt_status")
+  startedAt      DateTime         @default(now()) @map("started_at") @db.Timestamptz(6)
+  finishedAt     DateTime?        @map("finished_at") @db.Timestamptz(6)
+  errorCode      String?          @map("error_code") @db.VarChar(100)
+
+  jobExecution JobExecution @relation(fields: [jobExecutionId], references: [id], onDelete: Restrict)
+
+  @@unique([jobExecutionId, attemptNumber])
+  @@index([jobExecutionId, startedAt(sort: Desc)])
+  @@map("job_execution_attempt")
+}
+
+/// T47 — NotificationPreference
+model NotificationPreference {
+  id               String                  @id @default(uuid()) @db.Uuid
+  accountId        String                  @map("account_id") @db.Uuid
+  notificationType String                  @map("notification_type") @db.VarChar(100)
+  channelType      NotificationChannelType @map("channel_type")
+  isEnabled        Boolean                 @default(true) @map("is_enabled")
+  updatedAt        DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@unique([accountId, notificationType, channelType])
+  @@map("notification_preference")
+}
+
+/// T48 — Notification
+model Notification {
+  id                 String                  @id @default(uuid()) @db.Uuid
+  recipientAccountId String                  @map("recipient_account_id") @db.Uuid
+  notificationType   String                  @map("notification_type") @db.VarChar(100)
+  channelType        NotificationChannelType @map("channel_type")
+  templateKey        String                  @map("template_key") @db.VarChar(100)
+  relatedEntityType  String?                 @map("related_entity_type") @db.VarChar(80)
+  relatedEntityId    String?                 @map("related_entity_id") @db.Uuid
+  notificationStatus NotificationStatus      @default(QUEUED) @map("notification_status")
+  /// PROVISIONAL: Safe summary payload for in-app inbox rendering (no secrets/PII)
+  safeTitle          String?                 @map("safe_title") @db.VarChar(160)
+  safeBody           String?                 @map("safe_body") @db.VarChar(500)
+  readAt             DateTime?               @map("read_at") @db.Timestamptz(6)
+  createdAt          DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  sentAt             DateTime?               @map("sent_at") @db.Timestamptz(6)
+
+  recipient  Account                @relation(fields: [recipientAccountId], references: [id], onDelete: Restrict)
+  deliveries NotificationDelivery[]
+
+  @@index([recipientAccountId, createdAt(sort: Desc)])
+  @@index([notificationStatus, createdAt])
+  @@map("notification")
+}
+
+/// T49 — NotificationDelivery
+model NotificationDelivery {
+  id                 String                     @id @default(uuid()) @db.Uuid
+  notificationId     String                     @map("notification_id") @db.Uuid
+  providerKey        String                     @map("provider_key") @db.VarChar(80)
+  providerMessageRef String?                    @map("provider_message_ref") @db.VarChar(255)
+  deliveryStatus     NotificationDeliveryStatus @default(QUEUED) @map("delivery_status")
+  attemptNumber      Int                        @default(1) @map("attempt_number") @db.SmallInt
+  attemptedAt        DateTime                   @default(now()) @map("attempted_at") @db.Timestamptz(6)
+  failureCode        String?                    @map("failure_code") @db.VarChar(100)
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Restrict)
+
+  @@index([notificationId])
+  @@map("notification_delivery")
+}
+
+/// T50 — ApiIdempotencyRecord
+model ApiIdempotencyRecord {
+  id                 String   @id @default(uuid()) @db.Uuid
+  accountId          String?  @map("account_id") @db.Uuid
+  operationKey       String   @map("operation_key") @db.VarChar(160)
+  idempotencyKeyHash String   @map("idempotency_key_hash") @db.Char(64)
+  requestFingerprint String   @map("request_fingerprint") @db.Char(64)
+  resultResourceType String?  @map("result_resource_type") @db.VarChar(80)
+  resultResourceId   String?  @map("result_resource_id") @db.Uuid
+  responseStatusCode Int?     @map("response_status_code") @db.SmallInt
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt          DateTime @map("expires_at") @db.Timestamptz(6)
+
+  account Account? @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@unique([accountId, operationKey, idempotencyKeyHash])
+  @@index([expiresAt])
+  @@map("api_idempotency_record")
+}
+
+/// T51 — AnalyticsEvent (Privacy-minimized; no visitor ID/IP/fingerprint)
+model AnalyticsEvent {
+  id                String                     @id @default(uuid()) @db.Uuid
+  eventType         AnalyticsEventType         @map("event_type")
+  shopId            String                     @map("shop_id") @db.Uuid
+  productId         String?                    @map("product_id") @db.Uuid
+  contactMethodId   String?                    @map("contact_method_id") @db.Uuid
+  occurredAt        DateTime                   @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  eventDay          DateTime                   @map("event_day") @db.Date
+  trafficClass      TrafficClass               @default(HUMAN_LIKELY) @map("traffic_class")
+  aggregationStatus AnalyticsAggregationStatus @default(PENDING) @map("aggregation_status")
+  expiresAt         DateTime                   @map("expires_at") @db.Timestamptz(6)
+
+  shop          Shop               @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  product       Product?           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  contactMethod ShopContactMethod? @relation(fields: [contactMethodId], references: [id], onDelete: Restrict)
+
+  @@index([eventDay, eventType, shopId])
+  @@map("analytics_event")
+}
+
+/// T52 — ShopDailyAggregate
+model ShopDailyAggregate {
+  shopId             String   @map("shop_id") @db.Uuid
+  metricDay          DateTime @map("metric_day") @db.Date
+  shopViewCount      BigInt   @default(0) @map("shop_view_count")
+  productViewCount   BigInt   @default(0) @map("product_view_count")
+  contactClickCount  BigInt   @default(0) @map("contact_click_count")
+  aggregationVersion Int      @default(1) @map("aggregation_version")
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Restrict)
+
+  @@id([shopId, metricDay])
+  @@index([metricDay(sort: Desc)])
+  @@map("shop_daily_aggregate")
+}
+
+/// T53 — ProductDailyAggregate
+model ProductDailyAggregate {
+  productId          String   @map("product_id") @db.Uuid
+  metricDay          DateTime @map("metric_day") @db.Date
+  productViewCount   BigInt   @default(0) @map("product_view_count")
+  contactClickCount  BigInt   @default(0) @map("contact_click_count")
+  aggregationVersion Int      @default(1) @map("aggregation_version")
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@id([productId, metricDay])
+  @@index([metricDay(sort: Desc)])
+  @@map("product_daily_aggregate")
+}
+
+// =============================================================================
+// ISOLATED PROVISIONAL EXTENSIONS (Pending Formal Approvals)
+// Kept strictly separated from D-16 T01–T53 core entities.
+// =============================================================================
+
+/// PROVISIONAL (GAP-02 — Pending Founder / Technical Owner / Security approval)
+/// Dedicated pending ownership-transfer aggregate so ShopOwnershipHistory remains append-only.
+model ShopOwnershipTransfer {
+  id                 String                  @id @default(uuid()) @db.Uuid
+  shopId             String                  @map("shop_id") @db.Uuid
+  initiatorAccountId String                  @map("initiator_account_id") @db.Uuid
+  targetAccountId    String                  @map("target_account_id") @db.Uuid
+  targetMembershipId String?                 @map("target_membership_id") @db.Uuid
+  transferStatus     OwnershipTransferStatus @default(PENDING) @map("transfer_status")
+  note               String?                 @db.VarChar(500)
+  cancelReason       String?                 @map("cancel_reason") @db.VarChar(500)
+  expiresAt          DateTime                @map("expires_at") @db.Timestamptz(6)
+  rowVersion         BigInt                  @default(1) @map("row_version")
+  createdAt          DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  respondedAt        DateTime?               @map("responded_at") @db.Timestamptz(6)
+  completedAt        DateTime?               @map("completed_at") @db.Timestamptz(6)
+
+  shop             Shop            @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  initiator        Account         @relation("TransferInitiator", fields: [initiatorAccountId], references: [id], onDelete: Restrict)
+  targetAccount    Account         @relation("TransferTarget", fields: [targetAccountId], references: [id], onDelete: Restrict)
+  targetMembership ShopMembership? @relation(fields: [targetMembershipId], references: [id], onDelete: SetNull)
+
+  @@index([shopId, transferStatus])
+  @@index([targetAccountId, transferStatus])
+  @@map("provisional_shop_ownership_transfer")
+}
+
+/// PROVISIONAL (GAP-03 — Applicant clarification thread separate from reviewer-only EligibilityReviewNote)
+model EligibilityClarification {
+  id                 String   @id @default(uuid()) @db.Uuid
+  eligibilityCaseId  String   @map("eligibility_case_id") @db.Uuid
+  authorAccountId    String   @map("author_account_id") @db.Uuid
+  messageText        String   @map("message_text") @db.Text
+  evidenceRefTokens  Json     @default("[]") @map("evidence_ref_tokens") @db.JsonB
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  eligibilityCase EligibilityCase @relation(fields: [eligibilityCaseId], references: [id], onDelete: Restrict)
+  author          Account         @relation(fields: [authorAccountId], references: [id], onDelete: Restrict)
+
+  @@index([eligibilityCaseId, createdAt])
+  @@map("provisional_eligibility_clarification")
+}
+
+/// PROVISIONAL (GAP-04 — Appeal supporting evidence references, kept out of ordinary DTOs)
+model ModerationAppealEvidence {
+  id                 String   @id @default(uuid()) @db.Uuid
+  moderationAppealId String   @map("moderation_appeal_id") @db.Uuid
+  evidenceRefToken   String   @map("evidence_ref_token") @db.VarChar(255)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  moderationAppeal ModerationAppeal @relation(fields: [moderationAppealId], references: [id], onDelete: Restrict)
+
+  @@index([moderationAppealId])
+  @@map("provisional_moderation_appeal_evidence")
+}
+
+/// ISOLATED AUTH ADAPTER (API-OD-01 / GAP-11 — Local dev/fallback credential & session adapter;
+/// replaceable when institutional OIDC / external identity provider is approved)
+model AccountLocalCredential {
+  accountId            String    @id @map("account_id") @db.Uuid
+  passwordHash         String    @map("password_hash") @db.VarChar(255)
+  mfaEnabled           Boolean   @default(false) @map("mfa_enabled")
+  mfaTotpSecretRef     String?   @map("mfa_totp_secret_ref") @db.VarChar(255)
+  passwordResetHash    String?   @map("password_reset_hash") @db.Char(64)
+  passwordResetExpires DateTime? @map("password_reset_expires") @db.Timestamptz(6)
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@map("auth_adapter_local_credential")
+}
+
+model AuthSession {
+  id            String    @id @default(uuid()) @db.Uuid
+  accountId     String    @map("account_id") @db.Uuid
+  tokenHash     String    @unique @map("token_hash") @db.Char(64)
+  csrfTokenHash String    @map("csrf_token_hash") @db.Char(64)
+  clientType    String    @default("BROWSER") @map("client_type") @db.VarChar(20)
+  mfaVerifiedAt DateTime? @map("mfa_verified_at") @db.Timestamptz(6)
+  stepUpAt      DateTime? @map("step_up_at") @db.Timestamptz(6)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([accountId, revokedAt, expiresAt])
+  @@map("auth_adapter_session")
+}
+
+model EmailVerificationChallenge {
+  id             String    @id @default(uuid()) @db.Uuid
+  accountEmailId String    @map("account_email_id") @db.Uuid
+  tokenHash      String    @unique @map("token_hash") @db.Char(64)
+  attemptCount   Int       @default(0) @map("attempt_count") @db.SmallInt
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
+  consumedAt     DateTime? @map("consumed_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  accountEmail AccountEmail @relation(fields: [accountEmailId], references: [id], onDelete: Restrict)
+
+  @@index([accountEmailId, expiresAt])
+  @@map("auth_adapter_email_challenge")
+}

@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: diu-marketplace-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: diu_dev
+      POSTGRES_PASSWORD: diu_dev_password
+      POSTGRES_DB: diu_marketplace
+    ports:
+      - "5432:5432"
+    volumes:
+      - diu_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U diu_dev -d diu_marketplace"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: diu-marketplace-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      USE_PGLITE: "false"
+      DATABASE_URL: postgresql://diu_dev:diu_dev_password@postgres:5432/diu_marketplace?schema=public
+      APP_URL: http://localhost:3000
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      SESSION_SECRET: local-compose-only-session-secret-replace-for-staging
+      CSRF_SECRET: local-compose-only-csrf-secret-replace-for-staging
+      MEDIA_STORAGE_ROOT: /var/app/private-media-quarantine
+    volumes:
+      - diu_media:/var/app/private-media-quarantine
+
+volumes:
+  diu_pgdata:
+  diu_media:

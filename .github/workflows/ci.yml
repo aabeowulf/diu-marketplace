@@ -1,0 +1,105 @@
+name: DIU Marketplace CI (WF-14 Gates)
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  quality-and-tests:
+    name: G1/G2 — Typecheck, Lint, Schema, Unit & PGlite Tests, Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies (frozen lockfile)
+        run: npm ci
+
+      - name: Generate Prisma Client & Validate Schema
+        env:
+          DATABASE_URL: postgresql://diu_ci:diu_ci@localhost:5432/diu_ci
+        run: |
+          npx prisma validate
+          npx prisma generate
+
+      - name: TypeScript Strict Check
+        run: npm run typecheck
+
+      - name: Lint Check
+        run: npm run lint
+
+      - name: Run Automated Unit & Integration Tests (PGlite PostgreSQL)
+        env:
+          USE_PGLITE: "true"
+        run: npm test
+
+      - name: Production Build
+        env:
+          USE_PGLITE: "true"
+        run: npm run build
+
+  postgres16-staging-integration:
+    name: G3 — Real PostgreSQL 16 Migrations, Constraints, Redis & Full API Verification
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: diu_staging
+          POSTGRES_PASSWORD: diu_staging_password
+          POSTGRES_DB: diu_marketplace_staging
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U diu_staging -d diu_marketplace_staging"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client & Validate
+        env:
+          DATABASE_URL: postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public
+        run: |
+          npx prisma validate
+          npx prisma generate
+
+      - name: Run Prisma Migrate Deploy (Idempotency Check)
+        env:
+          DATABASE_URL: postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public
+        run: |
+          npx prisma migrate deploy
+          npx prisma migrate deploy
+
+      - name: Run Full API & Security Tests Against Real PostgreSQL 16
+        env:
+          USE_PGLITE: "false"
+          DATABASE_URL: postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public
+          REDIS_URL: redis://127.0.0.1:6379
+          RATE_LIMIT_BACKEND: redis
+        run: |
+          npx tsx --test tests/integration/postgres-staging.test.ts tests/integration/workflows-api.test.ts
