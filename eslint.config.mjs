@@ -14,6 +14,7 @@ const eslintConfig = [
       '.next/**',
       'out/**',
       'build/**',
+      'dist-worker/**',
       'storage/**',
       'playwright-report/**',
       'test-results/**',

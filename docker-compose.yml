@@ -17,14 +17,32 @@ services:
       timeout: 5s
       retries: 10
 
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrator
+    container_name: diu-marketplace-migrate
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      USE_PGLITE: "false"
+      DATABASE_URL: postgresql://diu_dev:diu_dev_password@postgres:5432/diu_marketplace?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+
   app:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runner
     container_name: diu-marketplace-app
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "3000:3000"
     environment:

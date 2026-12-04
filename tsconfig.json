@@ -20,5 +20,5 @@
     }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts", ".next/dev/types/**/*.ts"],
-  "exclude": ["node_modules", "playwright-report", "test-results", "vitest.config.ts"]
+  "exclude": ["node_modules", "dist-worker", "playwright-report", "test-results", "vitest.config.ts"]
 }

@@ -20,6 +20,9 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: npm ci
 
+      - name: Audit Production Required Dependencies
+        run: npm audit --omit=dev --omit=optional
+
       - name: Generate Prisma Client & Validate Schema
         env:
           DATABASE_URL: postgresql://diu_ci:diu_ci@localhost:5432/diu_ci
@@ -38,10 +41,26 @@ jobs:
           USE_PGLITE: "true"
         run: npm test
 
-      - name: Production Build
+      - name: Production Build & Outbox Worker Compile
         env:
           USE_PGLITE: "true"
-        run: npm run build
+        run: |
+          npm run build
+          npm run build:worker
+
+      - name: Verify Hardened Production Runtime & Migrator Images
+        run: |
+          docker build --target migrator -t diu-marketplace:ci-migrator .
+          docker build --target runner -t diu-marketplace:ci-runner .
+          docker run --rm --entrypoint sh diu-marketplace:ci-runner -c "
+            test ! -d node_modules/prisma &&
+            test ! -d node_modules/@prisma/config &&
+            test ! -d node_modules/deepmerge-ts &&
+            test ! -d node_modules/effect &&
+            test -d node_modules/.prisma/client &&
+            test -f dist-worker/workers/run-once.js &&
+            npm audit --omit=dev --omit=optional
+          "
 
   postgres16-staging-integration:
     name: G3 — Real PostgreSQL 16 Migrations, Constraints, Redis & Full API Verification

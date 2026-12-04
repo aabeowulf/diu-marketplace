@@ -77,10 +77,27 @@ services:
     ports:
       - "${CLAMAV_PORT:-3310}:3310"
 
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrator
+    container_name: diu-staging-migrate
+    profiles: ["app"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      USE_PGLITE: "false"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-diu_staging}:${POSTGRES_PASSWORD:-diu_staging_password}@postgres:5432/${POSTGRES_DB:-diu_marketplace_staging}?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+
   app:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runner
     container_name: diu-staging-app
     profiles: ["app"]
     depends_on:
@@ -90,6 +107,8 @@ services:
         condition: service_healthy
       s3:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "3000:3000"
     environment:
@@ -117,11 +136,14 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runner
     container_name: diu-staging-worker
     profiles: ["app"]
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     command: ["sh", "-c", "while true; do npm run worker:outbox; sleep 15; done"]
     environment:
       NODE_ENV: production

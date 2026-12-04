@@ -2,10 +2,12 @@
   "name": "diu-marketplace",
   "version": "1.0.0",
   "private": true,
+  "packageManager": "npm@11.19.1",
   "description": "DIU Marketplace — Campus-First Discovery & Direct-Contact Marketplace for Daffodil International University",
   "scripts": {
     "dev": "node scripts/next-run.mjs dev",
     "build": "node scripts/next-run.mjs build",
+    "build:worker": "tsc -p tsconfig.worker.json",
     "start": "node scripts/next-run.mjs start",
     "lint": "eslint src prisma tests scripts",
     "typecheck": "tsc --noEmit",
@@ -19,7 +21,7 @@
     "test:pg": "tsx --test tests/integration/postgres-staging.test.ts tests/integration/workflows-api.test.ts",
     "test:adapters": "tsx --test tests/integration/adapters.test.ts",
     "test:e2e": "playwright test",
-    "worker:outbox": "tsx src/workers/run-once.ts",
+    "worker:outbox": "node scripts/worker-run.mjs",
     "verify:prod-env": "tsx scripts/verify-prod-env.ts"
   },
   "dependencies": {
