@@ -1,6 +1,6 @@
-# DIU Marketplace — Production Handoff & Role Responsibility Checklist (`v1.0.0-rc.1`)
+# DIU Marketplace — Production Handoff & Role Responsibility Checklist (`v1.0.0-rc.2`)
 
-This checklist defines exact deliverables, credentials, permissions, and formal approvals required from each stakeholder group before deploying `v1.0.0-rc.1` (code commit `a0a41a8ad0d114f13e778af9a972c2eca7712514`, tag `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e`, `package-lock.json` SHA-256 `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`, `pnpm-lock.yaml` SHA-256 `6B457CAD7726939FAF5F3F8A67269C03B0286A58227E347CD4D153A845AA7D0C`) to production.
+This checklist defines exact deliverables, credentials, permissions, and formal approvals required from each stakeholder group before deploying `v1.0.0-rc.2` (hardened runtime/packaging commit `7b6c0ca96270360cc38807c6a334cbf48ff6e5d7`, canonical `package-lock.json` SHA-256 `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`; prior `v1.0.0-rc.1` tag preserved at `b930c26154873be21c41fb52cdfa890e98308b5e`) to production.
 
 > **Strict Policy**: Engineering must never generate placeholder or production credentials, assume institutional approvals, or enable production deployment on unprovisioned infrastructure.
 

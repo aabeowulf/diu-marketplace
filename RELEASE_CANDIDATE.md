@@ -1,51 +1,49 @@
-# DIU Marketplace — Release Candidate `v1.0.0-rc.1`
+# DIU Marketplace — Release Candidate `v1.0.0-rc.2`
 
-**Candidate Version**: `v1.0.0-rc.1`  
-**Release Date**: `2026-12-03` (Handoff Audit Finalized: `2026-12-04`)  
+**Candidate Version**: `v1.0.0-rc.2`  
+**Release Date**: `2026-12-04`  
 **Workspace**: `F:/Projects/DIU Marketplace`  
-**Git Branch / Tag**: `main` -> annotated tag `v1.0.0-rc.1` (tag commit `b930c26154873be21c41fb52cdfa890e98308b5e`; verified application code commit `a0a41a8ad0d114f13e778af9a972c2eca7712514`; follow-up commit on `main` updates release audit & handoff documentation only with zero code changes; local-only, not pushed remotely)  
-**Lockfile SHA-256 (`package-lock.json`)**: `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`  
-**Lockfile SHA-256 (`pnpm-lock.yaml`)**: `6B457CAD7726939FAF5F3F8A67269C03B0286A58227E347CD4D153A845AA7D0C`
+**Git Branch / Tags**: `main` -> annotated tag **`v1.0.0-rc.2`** (hardened runtime/packaging commit `7b6c0ca96270360cc38807c6a334cbf48ff6e5d7` + release doc commit; prior tag **`v1.0.0-rc.1`** preserved untouched at `b930c26154873be21c41fb52cdfa890e98308b5e`; local-only, not pushed remotely)  
+**Canonical Package Manager & Lockfile**: `npm@11.19.1` (`package-lock.json` SHA-256: `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`; conflicting `pnpm-lock.yaml` & `pnpm-workspace.yaml` removed)
 
 ---
 
-## 1. Release Scope & Architectural Baseline
+## 1. Runtime Hardening Summary (`v1.0.0-rc.1` -> `v1.0.0-rc.2`)
 
-- **Product Boundary**: Campus-First Discovery & Direct-Contact Marketplace for Daffodil International University (*"Campus First. Expand Later."*). Explicitly excludes shopping carts, checkout, online payments, refunds, orders, courier fulfilment, per-variant stock counts, and visitor tracking profiles.
-- **Specification Traceability**:
-  - `D-16` 53 logical tables (`T01`–`T53`) + 6 isolated provisional/auth tables (`60` total PostgreSQL base tables including `_prisma_migrations`).
-  - `D-17` 17 workflows (`WF-01`–`WF-17`), isolated `GAP-02` `ShopOwnershipTransfer`, server-derived `GAP-06` invite expiry, and `GAP-20` reconciled `ShopStatus`.
-  - `D-18` / OpenAPI v1.2-draft: `89/89` spec operations implemented (`0` missing) + `11` health/OpenAPI/adapter endpoints (`100` HTTP route handlers total).
-- **Hardening & Dependency Audit Resolution Applied for RC1**:
-  - Resolved `zod` `HIGH` advisory `GHSA-mrhx-c7xc-m3w5` (`CWE-770`) by upgrading `zod@3.25.76` -> `zod@4.6.7`, updating `z.record(z.string(), z.unknown())` in [schemas.ts](file:///F:/Projects/DIU%20Marketplace/src/lib/validation/schemas.ts), and adding a strict `131,072`-byte (`128 KB`) raw JSON request body cap in [envelope.ts](file:///F:/Projects/DIU%20Marketplace/src/lib/envelope.ts).
-  - Empirically resolved the `npm audit --omit=dev` discrepancy: `npm audit --omit=dev --omit=optional` yields **`0 vulnerabilities`**. The `4 high` entries reported under `npm audit --omit=dev` (`deepmerge-ts` `GHSA-ggr8-5vv4-36mx`, `effect` `GHSA-7589-6fvf-x4pw`, `@prisma/config`, `prisma`) are `devOptional: true` CLI nodes pulled via `@prisma/client@6.19.3`'s optional `prisma` peer link. Because `prisma@7.10.1` introduces breaking ORM/schema/PGlite changes AND `@prisma/config@7.10.1` still pins `effect@3.20.0` (`<=3.22.0`), these remain formally documented as **unresolved RC1 security exceptions** in [FINAL_SECURITY_REVIEW.md](file:///F:/Projects/DIU%20Marketplace/FINAL_SECURITY_REVIEW.md).
-  - Enforced loopback-only scope for `ALLOW_DEV_MFA_STUB=true` in `NODE_ENV=production` (`src/lib/auth/session.ts`) and added `validateProductionEnvironment()` / `npm run verify:prod-env` (`src/lib/env.ts`, `scripts/verify-prod-env.ts`).
-  - Expanded structured log redaction (`src/lib/logger.ts`) and hardened [.gitignore](file:///F:/Projects/DIU%20Marketplace/.gitignore) to exclude `.env`, `.env.*` (except `*.example`), certs/keys, DB dumps, `storage/`, `logs/`, `.next/`, and `node_modules/`.
+1. **Production Container Dependency Isolation ([Dockerfile](file:///F:/Projects/DIU%20Marketplace/Dockerfile))**:
+   - Separated schema migrations into a dedicated **`migrator`** target (`FROM deps AS migrator`) containing `prisma/`, generated `.prisma/client`, and `prisma` CLI (`npx prisma migrate deploy`).
+   - Added a clean **`prod-deps`** stage running `npm ci --omit=dev --omit=optional --ignore-scripts` (`90` packages, **`0` vulnerabilities**) and copying only the build-generated `node_modules/.prisma` runtime client from `builder`.
+   - Final **`runner`** stage excludes `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, and `@playwright/test`, and adds [.dockerignore](file:///F:/Projects/DIU%20Marketplace/.dockerignore) to keep secrets, build outputs, docs, and local storage out of container contexts.
+2. **Zero-`tsx` Compiled Outbox Worker ([tsconfig.worker.json](file:///F:/Projects/DIU%20Marketplace/tsconfig.worker.json), [worker-run.mjs](file:///F:/Projects/DIU%20Marketplace/scripts/worker-run.mjs))**:
+   - Compiled `src/workers/run-once.ts` cleanly via `npm run build:worker` into `dist-worker/workers/run-once.js` so `npm run worker:outbox` runs natively in Node 22 inside `runner` containers with zero `tsx` devDependencies.
+3. **Single Canonical Lockfile & CI Verification ([package.json](file:///F:/Projects/DIU%20Marketplace/package.json), [ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml))**:
+   - Declared `"packageManager": "npm@11.19.1"`, removed conflicting `pnpm-lock.yaml` and `pnpm-workspace.yaml`, re-installed cleanly via `npm ci`, and updated CI to verify `npm audit --omit=dev --omit=optional`, `npm run build:worker`, `migrator`/`runner` Docker builds, and runtime container package absence.
 
 ---
 
-## 2. Verification Evidence Summary
+## 2. Verification Evidence (`v1.0.0-rc.2`)
 
 | Gate | Environment | Observed Result |
 | :--- | :--- | :--- |
-| **Prod + Required Dependency Audit** | `npm audit --omit=dev --omit=optional` | **`found 0 vulnerabilities`** |
-| **Full / `devOptional` Audit** | `npm audit` / `npm audit --omit=dev` | `0 critical, 0 moderate, 0 low, 4 high` (`prisma@6.19.3` `devOptional` CLI tree; documented exceptions) |
-| **Prod Env Guard** | `npm run verify:prod-env` (local staging env) | Fail-closed exit `1` rejecting non-prod `NODE_ENV`, HTTP `APP_URL`, missing secrets, staging S3 key |
-| **Schema & Migrations** | `PostgreSQL 16.16` (`USE_PGLITE=false`) & PGlite | `0001_initial_d16_schema`, `0002_d16_constraints_and_partial_indexes` |
+| **Clean Lockfile Install** | Host `npm ci --ignore-scripts` | `added 478 packages` cleanly; `npm ls` tree clean with zero `ELSPROBLEMS` |
+| **Isolated Runtime Dependency Tree** | Simulated `prod-deps` (`npm ci --omit=dev --omit=optional --ignore-scripts` + copied `.prisma/client`) | **`90` packages**, **`found 0 vulnerabilities`**, `PrismaClient` verified functional; `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test` confirmed absent |
+| **Migrator/Dev Audit** | `npm audit` | `0 critical, 0 moderate, 0 low, 4 high` (`prisma@6.19.3` `devOptional` CLI tree; documented exceptions) |
+| **Prod Env Guard** | `npm run verify:prod-env` | Fail-closed exit `1` rejecting non-prod `NODE_ENV`, HTTP `APP_URL`, missing secrets, staging backends |
 | **Static Analysis** | TypeScript 5.8.3 + ESLint 9.26.0 | `npm run typecheck` (`0` errors); `npm run lint` (`0` errors, `0` warnings) |
-| **Unit, Adapter, Staging & API Suites** | Offline PGlite regression (post-handoff audit) & live Docker staging (commit `a0a41a8`) | Offline run: `21 pass, 0 fail` (1 live-Docker suite skipped cleanly when daemon offline); Live Docker staging (`postgres:16-alpine`, `redis:7-alpine`, `seaweedfs`, `mailpit`, `clamav`): `26 pass, 0 fail, 0 skipped` across `5` suites |
-| **Production Next.js Build** | `USE_PGLITE=false`, WASM SWC + `--webpack` (`Next.js 16.4.6`) | Compiled cleanly (`54s`, `48/48` static pages + all dynamic routes) |
-| **Playwright Chromium E2E** | Live `next start` backed by Docker staging stack (commit `a0a41a8`) | `4/4 passed` (`28.7s`) |
+| **Production Build & Compiled Worker** | `Next.js 16.5.0` webpack + `tsc -p tsconfig.worker.json` | Next build passed (`23.3s`, `48/48` static pages); `worker:outbox` ran compiled JS cleanly (`exit 0`) |
+| **Automated Unit & Integration Suites** | `npm test` (host PGlite fallback; Docker daemon offline) | **`21 pass, 0 fail`** across `4` executed suites (`1` suite `Live Docker Staging External Services` **skipped** due to offline Docker daemon) |
+| **Playwright Chromium E2E** | Live `next start` backed by PGlite | **`4/4 passed`** (`20.0s`) |
+| **Live Docker Container Build / Staging Compose** | Host Docker Desktop daemon offline (`dockerDesktopLinuxEngine` absent) | **Not executed locally in this session**; CI path configured in [.github/workflows/ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml) (`a0a41a8` previously passed live Docker 26-test + 4-E2E before RC2 container refactoring) |
 
 ---
 
-## 3. Release Artifacts & Handoff Package
+## 3. Release Artifacts
 
 - [RELEASE_MANIFEST.json](file:///F:/Projects/DIU%20Marketplace/RELEASE_MANIFEST.json)
 - [PRODUCTION_HANDOFF_CHECKLIST.md](file:///F:/Projects/DIU%20Marketplace/PRODUCTION_HANDOFF_CHECKLIST.md)
-- [RELEASE_CANDIDATE.md](file:///F:/Projects/DIU%20Marketplace/RELEASE_CANDIDATE.md)
+- [FINAL_SECURITY_REVIEW.md](file:///F:/Projects/DIU%20Marketplace/FINAL_SECURITY_REVIEW.md)
+- [DEPLOYMENT_GUIDE.md](file:///F:/Projects/DIU%20Marketplace/DEPLOYMENT_GUIDE.md)
+- [ROLLBACK_RUNBOOK.md](file:///F:/Projects/DIU%20Marketplace/ROLLBACK_RUNBOOK.md)
 - [PRODUCTION_GO_LIVE_CHECKLIST.md](file:///F:/Projects/DIU%20Marketplace/PRODUCTION_GO_LIVE_CHECKLIST.md)
 - [PRODUCTION_ENVIRONMENT_TEMPLATE.md](file:///F:/Projects/DIU%20Marketplace/PRODUCTION_ENVIRONMENT_TEMPLATE.md)
-- [ROLLBACK_RUNBOOK.md](file:///F:/Projects/DIU%20Marketplace/ROLLBACK_RUNBOOK.md)
-- [FINAL_SECURITY_REVIEW.md](file:///F:/Projects/DIU%20Marketplace/FINAL_SECURITY_REVIEW.md)
 - [KNOWN_LIMITATIONS.md](file:///F:/Projects/DIU%20Marketplace/KNOWN_LIMITATIONS.md)

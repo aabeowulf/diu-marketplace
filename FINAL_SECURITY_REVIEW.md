@@ -1,54 +1,44 @@
-# DIU Marketplace — Final Release Candidate Security Review
+# DIU Marketplace — Final Release Candidate Security Review (`v1.0.0-rc.2`)
 
 ## 1. Executive Summary
 
-Independent code, dependency, configuration, and runtime security review completed on Release Candidate `v1.0.0-rc.1` (code commit `a0a41a8ad0d114f13e778af9a972c2eca7712514`, annotated tag `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e`).
+Independent code, dependency, container-packaging, and runtime security review updated for Release Candidate `v1.0.0-rc.2` (hardened code/container commit `7b6c0ca96270360cc38807c6a334cbf48ff6e5d7`; prior tag `v1.0.0-rc.1` preserved at `b930c26154873be21c41fb52cdfa890e98308b5e`).
 
 - **Critical / Moderate / Low Dependencies**: `0 critical`, `0 moderate`, `0 low`.
-- **Production Runtime Dependencies (`npm audit --omit=dev --omit=optional`)**: **`0 vulnerabilities`** (`found 0 vulnerabilities`).
-- **Resolved Production Advisory (`zod` `HIGH`)**:
-  - **Advisory**: `GHSA-mrhx-c7xc-m3w5` (`HIGH`, CWE-770 — Uncontrolled Resource Consumption / memory exhaustion via `zod <4.6.6` collection parsing).
-  - **Remediation Applied**: Upgraded direct production dependency `zod@3.25.76` -> `zod@4.6.7`, updated `z.record(z.string(), z.unknown())` in `src/lib/validation/schemas.ts`, and added a `131,072`-byte (`128 KB`) raw JSON body cap in `src/lib/envelope.ts` (`413 PAYLOAD_TOO_LARGE` before JSON/Zod parsing).
+- **Production Runtime Image (`Dockerfile` `runner` / `npm ci --omit=dev --omit=optional`)**: **`found 0 vulnerabilities`** (`90` installed packages; `.prisma/client` preserved; `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test` excluded).
+- **Resolved Production Advisory (`zod` `HIGH`)**: `GHSA-mrhx-c7xc-m3w5` (`zod <4.6.6` CWE-770) resolved via `zod@4.6.7` + `128 KB` JSON body cap (`413 PAYLOAD_TOO_LARGE`) in [envelope.ts](file:///F:/Projects/DIU%20Marketplace/src/lib/envelope.ts).
 
 ---
 
-## 2. Empirical Resolution of `npm audit --omit=dev` Discrepancy
+## 2. Empirical Resolution of Dependency Classification & Container Hardening
 
-Inspection via `npm ls`, `npm explain`, `npm audit --json`, `npm audit --omit=dev --json`, `npm audit --omit=dev --omit=optional`, `pnpm audit`, and `package-lock.json` proved why `npm audit --omit=dev` still reports `4 high` advisories:
-
-1. **Root Cause (`peerOptional` + `devDependencies` overlap)**:
-   - Production package `@prisma/client@6.19.3` declares `peerDependencies: { prisma: "*" }` with `peerDependenciesMeta.prisma.optional: true`.
-   - Root `package.json` declares `"prisma": "6.19.3"` in `devDependencies`.
-   - Because `prisma@6.19.3` satisfies `@prisma/client`'s optional peer dependency, `package-lock.json` sets **`dev: undefined, devOptional: true`** on `node_modules/prisma`, `node_modules/@prisma/config`, `node_modules/deepmerge-ts`, and `node_modules/effect`.
-   - `npm audit --omit=dev` omits ONLY `dev: true` entries and **retains `devOptional: true` nodes** (hence `4 high` in both `npm audit` and `npm audit --omit=dev`).
-   - Running **`npm audit --omit=dev --omit=optional`** omits `devOptional` CLI/optional-peer nodes and reports **`found 0 vulnerabilities`**.
-2. **Workspace `node_modules/.pnpm` & Unused `@hookform/resolvers` Nuance**:
-   - Local workspace `node_modules/` carries historical `.pnpm` symlinks alongside npm packages (`npm ls` reports `ELSPROBLEMS` extraneous nodes locally, whereas clean Docker/CI runs `npm ci --ignore-scripts`).
-   - Under `pnpm` resolution (`pnpm-lock.yaml`), unused package `@hookform/resolvers@5.9.2` declares optional peer `effect: ^3.10.3`, which links to `effect@3.21.0` (`pnpm audit --prod` flags `.>@hookform/resolvers>effect`). Source search across `src/`, `scripts/`, and `prisma/` confirmed **zero imports** of `@hookform/resolvers`, `effect`, `deepmerge-ts`, `@prisma/config`, or `prisma` in application runtime code.
-3. **Container Packaging Note ([Dockerfile](file:///F:/Projects/DIU%20Marketplace/Dockerfile))**:
-   - `Dockerfile` currently installs with `npm ci --ignore-scripts` and copies `/app/node_modules` into the `runner` stage, meaning `prisma`, `@prisma/config`, `deepmerge-ts`, and `effect` reside on disk inside the container image (unused at HTTP request runtime) until pruned (`npm prune --omit=dev --omit=optional`) or upgraded post-RC1.
+1. **Why `npm audit --omit=dev` Flagged `4 high` Advisories Previously**:
+   - Production package `@prisma/client@6.19.3` declares optional peer `prisma: "*"` (`peerDependenciesMeta.prisma.optional: true`), while root `devDependencies` declares `prisma@6.19.3`.
+   - `package-lock.json` classifies `prisma`, `@prisma/config`, `deepmerge-ts`, and `effect` as `devOptional: true`, which `npm audit --omit=dev` retains.
+   - `npm audit --omit=dev --omit=optional` excludes those CLI/optional-peer nodes and reports **`found 0 vulnerabilities`**.
+2. **Elimination of Lockfile Drift**:
+   - Conflicting `pnpm-lock.yaml` and `pnpm-workspace.yaml` were removed; `"packageManager": "npm@11.19.1"` is declared in [package.json](file:///F:/Projects/DIU%20Marketplace/package.json), and clean `npm ci` eliminated historical `.pnpm` symlinks (`npm ls` shows zero `ELSPROBLEMS`).
+3. **Elimination of `devOptional` Dependencies from Production Runtime Image ([Dockerfile](file:///F:/Projects/DIU%20Marketplace/Dockerfile))**:
+   - Previously, `Dockerfile` copied all `/app/node_modules` from `builder` into `runner`.
+   - In `v1.0.0-rc.2`, `prod-deps` runs `npm ci --omit=dev --omit=optional --ignore-scripts` and copies ONLY `node_modules/.prisma` generated during `builder`. Database migrations run separately via the **`migrator`** target (`npx prisma migrate deploy`), and the outbox worker runs compiled `dist-worker/workers/run-once.js` cleanly via `node scripts/worker-run.mjs` without `tsx`.
+   - Verified empirically in an isolated staging install (`90` packages, `npm audit --omit=dev --omit=optional` -> `0 vulnerabilities`, `PrismaClient` exported cleanly, and all CLI/dev packages verified absent). Live `docker build` awaits a running Docker daemon / GitHub Actions CI run ([.github/workflows/ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml)).
 
 ---
 
-## 3. Security Exception Register (Unresolved `HIGH` Advisories — NOT Fixed in RC1)
+## 3. Security Exception Register (Migrator / Build Tooling Only — NOT in `runner` Image)
 
 | GHSA Identifier | Affected Package & Version | Dependency Classification | Runtime Exposure | Mitigation | Residual Risk | Responsible Reviewer | Required Approval |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`GHSA-ggr8-5vv4-36mx`** | `deepmerge-ts@7.1.5` (`<8.0.0`, CWE-674 stack exhaustion) | Transitive via `prisma@6.19.3` (`devDependencies` & optional peer of `@prisma/client` -> `devOptional: true` in `package-lock.json`) | **None** in Next.js handlers (`src/` imports `@prisma/client` & `@prisma/adapter-pg` only). Present on disk in builder `node_modules`. | Invoked only by deploy-time `prisma` CLI against trusted local `schema.prisma`; `npm audit --omit=dev --omit=optional` reports `0`. | CLI recursion DoS only if fed untrusted Prisma config; unused bytes in container image until pruned. | Security Administrator & Technical Infrastructure Owner | Signed Security Exception for RC1; resolve in post-RC1 Prisma/Dockerfile sprint |
-| **`GHSA-7589-6fvf-x4pw`** | `effect@3.21.0` (`<=3.22.0`, CWE-1333 ReDoS in `Schema.TemplateLiteral`) | Transitive via `prisma@6.19.3 -> @prisma/config@6.19.3` (`devOptional: true`); also optional peer link from unused `@hookform/resolvers@5.9.2` in `pnpm-lock.yaml` | **None** in `src/`, `scripts/`, or `prisma/seed.ts` (zero imports of `effect` or `@hookform/resolvers`). | Zero runtime execution of `effect`; CI/Docker builds isolate CLI execution to trusted configs. | Residual CLI/lockfile advisory (`@prisma/config@7.10.1` itself still pins `effect@3.20.0`). | Security Administrator & Technical Infrastructure Owner | Signed Security Exception for RC1; resolve when Prisma/deps support `effect >= 3.22.1` |
-| **`GHSA-ggr8-5vv4-36mx` / `GHSA-7589-6fvf-x4pw` (npm chain nodes)** | `@prisma/config@6.19.3` & `prisma@6.19.3` (`6.13.0-dev.1 - 7.10.0`) | `prisma` in `devDependencies` + optional peer of `@prisma/client` (`devOptional: true`) | Deploy-time CLI (`prisma generate` / `migrate deploy`) only; zero runtime HTTP exposure. | Hold Prisma `6.19.3` for RC1 stability; never execute `npm audit fix --force`. | Audit flag remains visible in full/omit-dev scans until Prisma v7+/v8+ & `effect >= 3.22.1` upgrade. | Security Administrator & Technical Infrastructure Owner | Signed Security Exception for RC1 |
+| **`GHSA-ggr8-5vv4-36mx`** | `deepmerge-ts@7.1.5` (`<8.0.0`, CWE-674) | `devOptional` via `prisma@6.19.3 -> @prisma/config@6.19.3` (in `deps` / `migrator` target ONLY) | **Zero exposure** in `runner` web/worker container (absent on disk and never imported by `src/`). | `Dockerfile` excludes from `runner`; `migrator` runs trusted `prisma/schema.prisma` only during controlled deployments. | Build/CI/migrator CLI tooling only until Prisma v7+/Effect upgrade. | Security Administrator & Technical Infrastructure Owner | Signed Security Exception for `migrator` / CI tooling |
+| **`GHSA-7589-6fvf-x4pw`** | `effect@3.21.0` (`<=3.22.0`, CWE-1333) | `devOptional` via `prisma@6.19.3 -> @prisma/config@6.19.3` (in `deps` / `migrator` target ONLY) | **Zero exposure** in `runner` web/worker container (`effect` absent on disk and never imported by `src/`). | Excluded from `runner`; `@prisma/config@7.10.1` itself still pins `effect@3.20.0`. | Build/CI/migrator CLI tooling only until Prisma ships `effect >= 3.22.1`. | Security Administrator & Technical Infrastructure Owner | Signed Security Exception for `migrator` / CI tooling |
+| **`GHSA-ggr8-5vv4-36mx` / `GHSA-7589-6fvf-x4pw` (npm chain)** | `@prisma/config@6.19.3` & `prisma@6.19.3` | `devDependencies` / `devOptional` in `package-lock.json` (in `deps` / `migrator` target ONLY) | **Zero exposure** in `runner` web/worker container. | Never run `npm audit fix --force`; isolate migrations in `migrator` container/job. | Flagged in full `npm audit` / `migrator` image scans until Prisma v7+/v8+ upgrade. | Security Administrator & Technical Infrastructure Owner | Signed Security Exception for `migrator` / CI tooling |
 
 ---
 
-## 4. Prisma v7 Upgrade Assessment & Post-RC1 Plan
+## 4. Prisma v7 Upgrade Assessment & Post-RC Plan
 
-Empirical inspection of registry packages (`prisma@7.10.1`, `@prisma/config@7.10.1`, `@prisma/client@7.10.1`, `@prisma/adapter-pg@7.10.1`, `pglite-prisma-adapter@0.7.2`) confirms **Prisma v7 is NOT safe for `v1.0.0-rc.1`**:
-1. **Incomplete Security Fix in `7.10.1`**: `npm audit fix --force` targets `prisma@7.10.1`, whose `@prisma/config@7.10.1` upgrades `deepmerge-ts` to `8.0.2` **but still pins `effect@3.20.0`** (`<=3.22.0`), leaving `GHSA-7589-6fvf-x4pw` unresolved!
-2. **Breaking Schema & Config Contract**: Prisma 7 removes `url = env("DATABASE_URL")` from `prisma/schema.prisma`, requiring `prisma.config.ts` and updated TypeScript/client generation configuration across all 59 models.
-3. **Breaking Driver & PGlite Adapter Coupling**: `pglite-prisma-adapter@0.6.0` requires `@prisma/driver-adapter-utils@6.10.1` (`@prisma/client >= 6.10.0`); Prisma v7 forces simultaneous upgrades to `@prisma/client@7+`, `@prisma/adapter-pg@7+`, and `pglite-prisma-adapter@0.7.2` (`@prisma/client >= 7.1.0`, `@prisma/driver-adapter-utils@7.2.0`), risking runtime and test regressions across [db.ts](file:///F:/Projects/DIU%20Marketplace/src/lib/db.ts) and PGlite bootstrap scripts.
-4. **Post-RC1 Upgrade Plan**:
-   - Execute on a dedicated post-RC1 branch targeting a Prisma release whose `@prisma/config` resolves both `deepmerge-ts >= 8.0.0` AND `effect >= 3.22.1` (and remove unused `@hookform/resolvers` or confirm `effect >= 3.22.1`).
-   - Migrate `schema.prisma` + add `prisma.config.ts`, bump `prisma`, `@prisma/client`, `@prisma/adapter-pg`, and `pglite-prisma-adapter` in lockstep, update `Dockerfile` to prune dev/optional CLI deps from the `runner` stage, and re-run full PostgreSQL 16 + PGlite + Playwright verification suites.
+- Upgrading to `prisma@7.10.1` breaks `prisma/schema.prisma` (`datasource url = env(...)` -> `prisma.config.ts`), `@prisma/client@7.x` + `@prisma/adapter-pg@7.x`, and `pglite-prisma-adapter` (`0.6.0` -> `>=0.7.2`), **while still shipping `effect@3.20.0` (`GHSA-7589-6fvf-x4pw`) inside `@prisma/config@7.10.1`**.
+- Post-RC sprint plan: target a Prisma release where `@prisma/config` resolves `deepmerge-ts >= 8.0.0` AND `effect >= 3.22.1`, add `prisma.config.ts`, update all Prisma + adapter packages together, and re-run PostgreSQL 16 + PGlite + Playwright E2E + container image verification.
 
 ---
 
@@ -56,13 +46,9 @@ Empirical inspection of registry packages (`prisma@7.10.1`, `@prisma/config@7.10
 
 | Domain | Control & File | Verified Behavior |
 | :--- | :--- | :--- |
-| **Authentication & Sessions** | `src/lib/crypto.ts`, `src/lib/auth/session.ts` | `scrypt` salted password hashing + timing-safe verification; SHA-256 session & reset token storage; revocation on logout/password reset; `__Host-diu-session` + `Secure` cookies enforced automatically whenever `APP_URL` uses HTTPS (`https://`). |
-| **Admin MFA Hardening** | `src/lib/auth/session.ts` | Supports real RFC 6238 HMAC-SHA1 6-digit TOTP verification (`totp:<base32>`). `ALLOW_DEV_MFA_STUB=true` is restricted to loopback hosts (`localhost`/`127.0.0.1`); **any non-loopback `NODE_ENV=production` deployment ignores `ALLOW_DEV_MFA_STUB`** and fails closed (`403 MFA_REQUIRED`). |
-| **Request Size & Input Validation** | `src/lib/envelope.ts`, `src/lib/validation/parse.ts`, `src/lib/validation/schemas.ts` | Enforces `128 KB` JSON payload ceiling (`413 PAYLOAD_TOO_LARGE`) before JSON parsing and validates all payloads via `zod@4.6.7` strict schemas. |
-| **CSRF & Origin Defense** | `src/lib/auth/session.ts` | Double-submit `X-CSRF-Token` validation against SHA-256 cookie digest + Origin check enforced on all cookie-authenticated `POST`/`PUT`/`PATCH`/`DELETE` routes. |
-| **RBAC & IDOR Concealment** | `src/lib/auth/session.ts`, `src/app/api/v1/**` | Unverified students blocked (`403 ELIGIBILITY_REQUIRED`); non-admin students blocked (`403 ADMIN_CAPABILITY_REQUIRED`); non-member cross-shop management requests return concealed `404`. |
-| **DTO Exposure (`GAP-01`)** | `src/lib/dto/allowlists.ts`, `src/domain/catalogue/projections.ts` | Explicit server allowlists prevent `EligibilityReviewNote` and `RestrictedEvidenceReference.storageObjectRef` from reaching applicant or public payloads. |
-| **Media Quarantine & Fail-Closed AV** | `src/domain/media/pipeline.ts`, `src/lib/integrations/clamav.ts`, `src/lib/integrations/image-processor.ts`, `src/lib/integrations/storage.ts` | Private quarantine bucket uploads checked by capability token, magic-byte inspection, live ClamAV `zINSTREAM` scanning (fails closed `503` on daemon unavailability), full-buffer polyglot detection (`<script>`, `<svg>`, `<?php`, EICAR, MZ headers), binary EXIF/`tEXt` metadata stripping, and `READY + CLEAN`-gated `/public` serving (`404` otherwise). |
-| **Structured Log Redaction** | `src/lib/logger.ts` | Redacts exact secret/token keys plus any key matching `/password|secret|token|cookie|authorization|credential|privatekey|apikey|rawstudentid/i`. |
-| **Production Env Guard** | `src/lib/env.ts`, `scripts/verify-prod-env.ts` | `validateProductionEnvironment()` fails closed (`exit 1`) on staging/dev defaults, `USE_PGLITE=true`, `ALLOW_DEV_MFA_STUB=true`, HTTP `APP_URL`, or missing Redis/S3/ClamAV/SMTP production configuration. |
-| **HTTP Security Headers** | `next.config.ts` | Sets `poweredByHeader: false`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, and strict CSP (`frame-ancestors 'none'`). |
+| **Authentication & Sessions** | `src/lib/crypto.ts`, `src/lib/auth/session.ts` | `scrypt` salted password hashing; SHA-256 session & reset tokens; `__Host-diu-session` + `Secure` cookies enforced when `APP_URL` uses `https://`. |
+| **Admin MFA Hardening** | `src/lib/auth/session.ts` | RFC 6238 HMAC-SHA1 TOTP (`totp:<base32>`); `ALLOW_DEV_MFA_STUB=true` ignored outside loopback hosts in `NODE_ENV=production` (`403 MFA_REQUIRED`). |
+| **Payload Cap & Zod v4 Validation** | `src/lib/envelope.ts`, `src/lib/validation/parse.ts` | `128 KB` JSON cap (`413 PAYLOAD_TOO_LARGE`) before parsing + strict `zod@4.6.7` schemas. |
+| **CSRF, RBAC & IDOR Concealment** | `src/lib/auth/session.ts`, `src/app/api/v1/**` | Double-submit `X-CSRF-Token` + Origin checks (`403 CSRF_INVALID`); capability checks (`403`); concealed `404` for non-member cross-shop mutations. |
+| **Media Quarantine & Fail-Closed AV** | `src/domain/media/pipeline.ts`, `src/lib/integrations/clamav.ts` | Private quarantine buckets, magic bytes, ClamAV `zINSTREAM` fail-closed (`503`), polyglot checks, binary EXIF/`tEXt` stripping, `READY + CLEAN` `/public` gate (`404` otherwise). |
+| **Production Env & Log Redaction** | `src/lib/env.ts`, `src/lib/logger.ts` | `validateProductionEnvironment()` (`npm run verify:prod-env`) fails closed on unsafe defaults; logger redacts secrets, tokens, cookies, and `rawstudentid`. |

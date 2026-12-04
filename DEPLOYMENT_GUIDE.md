@@ -1,49 +1,72 @@
 # DIU Marketplace — Staging & Production Deployment Guide
 
-## 1. Verified Docker Staging Architecture (`docker-compose.staging.yml`)
+## 1. Hardened Container Architecture ([Dockerfile](file:///F:/Projects/DIU%20Marketplace/Dockerfile))
 
-Tested locally on Docker Desktop `29.9.2` (WSL2):
-- `postgres`: `postgres:16-alpine` (`PostgreSQL 16.16`, port `5432`)
-- `redis`: `redis:7-alpine` (port `6379`) — distributed rate limiting (`RATE_LIMIT_BACKEND=redis`)
-- `s3`: `chrislusf/seaweedfs:latest` (S3 API port `9000`, Master port `9333`) — AWS SigV4 S3-compatible private quarantine & approved buckets *(replaced `minio/minio:latest` which returned Docker Hub pull-access denied)*
-- `mailpit`: `axllent/mailpit:latest` (`1025` SMTP, `8025` Web UI/API) — staging SMTP verification
-- `clamav` (`--profile clamav`): `clamav/clamav:stable` (port `3310`) — live `clamd` `zINSTREAM` scanning
-- `app` & `worker` (`--profile app`): Production container build + periodic outbox worker
+DIU Marketplace uses a canonical `npm@11.19.1` workflow (`package-lock.json`) and separates build, migration, and runtime responsibilities into isolated multi-stage targets:
 
-See `.env.staging.example` for staging variables and `.env.production.example` for production.
+1. **`migrator` target (`--target migrator`)**:
+   - Contains full `deps`, `prisma/schema.prisma`, `prisma/migrations/` (`0001_initial_d16_schema`, `0002_d16_constraints_and_partial_indexes`), and `prisma` CLI.
+   - Executed strictly as a pre-rollout job/container (`npx prisma migrate deploy`) before starting/updating application instances.
+2. **`runner` target (`--target runner`, default)**:
+   - Installs runtime packages via `npm ci --omit=dev --omit=optional --ignore-scripts` (`90` packages, `found 0 vulnerabilities` under `npm audit --omit=dev --omit=optional`).
+   - Copies **only** the generated `node_modules/.prisma` client, `.next` production build, `public/`, compiled outbox worker `dist-worker/workers/run-once.js`, and runtime scripts (`scripts/next-run.mjs`, `scripts/worker-run.mjs`).
+   - Runs as non-root user `nextjs` (`uid 1001`) with **zero** `prisma` CLI, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, or test frameworks on disk.
 
 ---
 
-## 2. Reproducible Staging Verification Steps
+## 2. Docker Staging Topology (`docker-compose.staging.yml`)
+
+- `postgres`: `postgres:16-alpine` (`PostgreSQL 16.16`, port `5432`)
+- `redis`: `redis:7-alpine` (port `6379`) — distributed rate limiting (`RATE_LIMIT_BACKEND=redis`)
+- `s3`: `chrislusf/seaweedfs:latest` (S3 API port `9000`, Master port `9333`) — AWS SigV4 private quarantine & approved buckets
+- `mailpit`: `axllent/mailpit:latest` (`1025` SMTP, `8025` Web UI/API) — staging SMTP verification
+- `clamav` (`--profile clamav`): `clamav/clamav:stable` (port `3310`) — live `clamd` `zINSTREAM` scanning
+- `migrate`, `app`, & `worker` (`--profile app`): Runs isolated `migrator` job first (`service_completed_successfully`), then launches hardened `runner` web & compiled outbox worker containers.
+
+See [.env.staging.example](file:///F:/Projects/DIU%20Marketplace/.env.staging.example) for staging variables and [.env.production.example](file:///F:/Projects/DIU%20Marketplace/.env.production.example) for production.
+
+---
+
+## 3. Reproducible Build & Staging Verification Commands
 
 ```bash
-# Start all backing staging containers (including ClamAV)
-docker compose -f docker-compose.staging.yml --profile clamav up -d
-
-# Deploy Prisma migrations cleanly (safe to re-run)
-export USE_PGLITE=false
-export DATABASE_URL="postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public"
-npx prisma migrate deploy
-
-# Seed and verify
-npm run db:seed
-STAGING_SERVICES_LIVE=true npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts
-npm run worker:outbox
+# 1. Clean dependency install, production audit, build & worker compile
+npm ci
+npm audit --omit=dev --omit=optional
+npx prisma generate
+npm run typecheck
+npm run lint
 npm run build
-npm run test:e2e
+npm run build:worker
+
+# 2. Build hardened migrator and runtime runner images & verify zero devOptional deps in runner
+docker build --target migrator -t diu-marketplace:migrator .
+docker build --target runner -t diu-marketplace:runner .
+docker run --rm --entrypoint sh diu-marketplace:runner -c "
+  test ! -d node_modules/prisma &&
+  test ! -d node_modules/@prisma/config &&
+  test ! -d node_modules/deepmerge-ts &&
+  test ! -d node_modules/effect &&
+  test -d node_modules/.prisma/client &&
+  test -f dist-worker/workers/run-once.js &&
+  npm audit --omit=dev --omit=optional
+"
+
+# 3. Boot Docker staging backing services + isolated migrator + hardened app/worker
+docker compose -f docker-compose.staging.yml --profile clamav --profile app up -d --build
 ```
 
 ---
 
-## 3. GitHub Actions CI Pipeline (`.github/workflows/ci.yml`)
+## 4. GitHub Actions CI Pipeline (`.github/workflows/ci.yml`)
 
-- **`quality-and-tests`**: Schema validation, `tsc --noEmit`, `eslint`, unit/adapter tests, and Next.js build.
-- **`postgres16-staging-integration`**: Boots `postgres:16-alpine` and `redis:7-alpine` service containers, verifies two-pass `prisma migrate deploy` idempotency, and runs PostgreSQL integration suites with `USE_PGLITE=false`.
+- **`quality-and-tests`**: Runs `npm ci`, `npm audit --omit=dev --omit=optional`, `prisma validate` / `generate`, `typecheck`, `lint`, `npm test` (PGlite suite), `npm run build`, `npm run build:worker`, and verifies both `migrator` and hardened `runner` Docker builds + clean runtime dependency tree.
+- **`postgres16-staging-integration`**: Boots `postgres:16-alpine` and `redis:7-alpine` service containers, verifies two-pass `prisma migrate deploy` idempotency, and runs real PostgreSQL 16 integration suites with `USE_PGLITE=false`.
 
 ---
 
-## 4. Production Cutover Checklist
+## 5. Production Cutover Prerequisites
 
-1. Provision managed TLS PostgreSQL (`sslmode=require`), managed Redis, private S3/R2 buckets, dedicated ClamAV service, and container image resizing workers.
-2. Enable DIU institutional OIDC (`DIU_OIDC_ENABLED=true`) and institutional SMTP (`SMTP_SECURE=true` / `587` STARTTLS).
-3. Inject 32+ byte random `SESSION_SECRET` & `CSRF_SECRET`, set `APP_URL=https://...`, remove `ALLOW_DEV_MFA_STUB`, and provision real `totp:<base32>` admin secrets.
+1. Provision managed TLS PostgreSQL (`sslmode=require`), managed Redis 7+, private S3/R2 buckets (`BlockPublicAcls` / `BlockPublicPolicy`), dedicated ClamAV service (`freshclam`), and image resizing workers.
+2. Run `migrator` container (`npx prisma migrate deploy`) in a pre-deploy job after capturing a verified DB snapshot.
+3. Enable DIU institutional OIDC (`DIU_OIDC_ENABLED=true`), institutional SMTP (`587` STARTTLS + SPF/DKIM/DMARC), `>=32`-byte random `SESSION_SECRET`/`CSRF_SECRET`, `APP_URL=https://...`, and real `totp:<base32>` admin secrets; confirm `npm run verify:prod-env` exits `0`.
