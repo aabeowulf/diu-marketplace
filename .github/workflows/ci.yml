@@ -5,10 +5,11 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
 
 jobs:
   quality-and-tests:
-    name: G1/G2 — Typecheck, Lint, Schema, Unit & PGlite Tests, Build
+    name: G1/G2 — Typecheck, Lint, Schema, Unit & PGlite Tests, Image Security Audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,22 +49,47 @@ jobs:
           npm run build
           npm run build:worker
 
-      - name: Verify Hardened Production Runtime & Migrator Images
+      - name: Build & Verify Migrator Image
         run: |
           docker build --target migrator -t diu-marketplace:ci-migrator .
+          docker run --rm --entrypoint sh diu-marketplace:ci-migrator -c "
+            test -d node_modules/prisma &&
+            test -d node_modules/.prisma/client &&
+            test -f prisma/schema.prisma &&
+            test -d prisma/migrations/0001_initial_d16_schema &&
+            test -d prisma/migrations/0002_d16_constraints_and_partial_indexes
+          "
+
+      - name: Build & Security-Audit Production Runner Image
+        run: |
           docker build --target runner -t diu-marketplace:ci-runner .
           docker run --rm --entrypoint sh diu-marketplace:ci-runner -c "
             test ! -d node_modules/prisma &&
             test ! -d node_modules/@prisma/config &&
             test ! -d node_modules/deepmerge-ts &&
             test ! -d node_modules/effect &&
+            test ! -d node_modules/tsx &&
+            test ! -d node_modules/typescript &&
+            test ! -d node_modules/eslint &&
+            test ! -d node_modules/@playwright/test &&
+            test ! -d prisma &&
+            test -z \"\$(find . -maxdepth 3 -name '.env*' ! -name '*.example')\" &&
+            test \"\$(id -u)\" -ne 0 &&
+            test \"\$(whoami)\" = 'nextjs' &&
+            test \"\$NODE_ENV\" = 'production' &&
             test -d node_modules/.prisma/client &&
+            test -d node_modules/@prisma/client &&
+            test -d node_modules/@prisma/adapter-pg &&
+            test -d node_modules/next &&
+            test -d node_modules/zod &&
+            test -f .next/BUILD_ID &&
             test -f dist-worker/workers/run-once.js &&
+            test -d public &&
             npm audit --omit=dev --omit=optional
           "
 
   postgres16-staging-integration:
-    name: G3 — Real PostgreSQL 16 Migrations, Constraints, Redis & Full API Verification
+    name: G3 — Real PostgreSQL 16 + Redis 7 Migrator, Runner Container, Worker & Playwright E2E
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -97,28 +123,139 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Install dependencies
+      - name: Install host tools for tests & Playwright E2E
         run: npm ci
 
-      - name: Generate Prisma Client & Validate
+      - name: Build Migrator & Runner Docker Images
+        run: |
+          docker build --target migrator -t diu-marketplace:ci-migrator .
+          docker build --target runner -t diu-marketplace:ci-runner .
+
+      - name: Run Migrator Container (Pass 1 + Pass 2 Idempotency Check)
         env:
           DATABASE_URL: postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public
         run: |
-          npx prisma validate
-          npx prisma generate
+          docker run --rm --network host -e USE_PGLITE=false -e DATABASE_URL="$DATABASE_URL" diu-marketplace:ci-migrator npx prisma migrate deploy
+          docker run --rm --network host -e USE_PGLITE=false -e DATABASE_URL="$DATABASE_URL" diu-marketplace:ci-migrator npx prisma migrate deploy
 
-      - name: Run Prisma Migrate Deploy (Idempotency Check)
-        env:
-          DATABASE_URL: postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public
-        run: |
-          npx prisma migrate deploy
-          npx prisma migrate deploy
-
-      - name: Run Full API & Security Tests Against Real PostgreSQL 16
+      - name: Run PostgreSQL 16 Integration Suites (Schema, Constraints, Transactions, API Workflows)
         env:
           USE_PGLITE: "false"
           DATABASE_URL: postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public
           REDIS_URL: redis://127.0.0.1:6379
           RATE_LIMIT_BACKEND: redis
         run: |
+          npx prisma generate
           npx tsx --test tests/integration/postgres-staging.test.ts tests/integration/workflows-api.test.ts
+
+      - name: Seed Staging Database for Container Smoke & Playwright E2E
+        env:
+          USE_PGLITE: "false"
+          DATABASE_URL: postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public
+        run: npm run db:seed
+
+      - name: Start Production Runner Container Against PostgreSQL 16 & Redis 7
+        run: |
+          docker run -d --name diu-ci-runner --network host \
+            -e NODE_ENV=production \
+            -e USE_PGLITE=false \
+            -e DATABASE_URL="postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public" \
+            -e REDIS_URL="redis://127.0.0.1:6379" \
+            -e RATE_LIMIT_BACKEND=redis \
+            -e APP_URL="http://127.0.0.1:3000" \
+            -e NEXT_PUBLIC_APP_URL="http://127.0.0.1:3000" \
+            -e SESSION_SECRET="ci-ephemeral-session-secret-32chars-minimum-01" \
+            -e CSRF_SECRET="ci-ephemeral-csrf-secret-32chars-minimum-02" \
+            -e ALLOW_DEV_MFA_STUB=true \
+            diu-marketplace:ci-runner
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/v1/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs diu-ci-runner
+          exit 1
+
+      - name: Execute Real Prisma DB Query & Compiled Outbox Worker Inside Runner Container
+        run: |
+          docker exec diu-ci-runner node -e "
+            const { PrismaClient } = require('@prisma/client');
+            const { PrismaPg } = require('@prisma/adapter-pg');
+            const { Pool } = require('pg');
+            (async () => {
+              const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+              const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+              const rows = await prisma.\$queryRaw\`SELECT current_setting('server_version') AS pg_version, (SELECT count(*)::int FROM account) AS account_count\`;
+              console.log('RUNNER_DB_QUERY=' + JSON.stringify(rows));
+              await prisma.\$disconnect();
+              await pool.end();
+            })().catch((e) => { console.error(e); process.exit(1); });
+          "
+          docker exec diu-ci-runner npm run worker:outbox
+
+      - name: Run Live HTTP API & Security Smoke Checks Against Runner Container
+        env:
+          SMOKE_BASE_URL: http://127.0.0.1:3000
+          SMOKE_EXPECT_DB: postgresql
+          SMOKE_EXPECT_RATE_LIMIT: redis
+          SMOKE_EXPECT_ADMIN_MFA: pass
+        run: node scripts/ci-smoke-http.mjs
+
+      - name: Verify Non-Loopback Production APP_URL Rejects Dev MFA Stub & Enforces Secure Cookies
+        run: |
+          docker run -d --name diu-ci-runner-produrl --network host \
+            -e NODE_ENV=production \
+            -e USE_PGLITE=false \
+            -e DATABASE_URL="postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public" \
+            -e REDIS_URL="redis://127.0.0.1:6379" \
+            -e RATE_LIMIT_BACKEND=redis \
+            -e APP_URL="https://marketplace.diu.edu.bd" \
+            -e NEXT_PUBLIC_APP_URL="https://marketplace.diu.edu.bd" \
+            -e SESSION_SECRET="ci-ephemeral-session-secret-32chars-minimum-01" \
+            -e CSRF_SECRET="ci-ephemeral-csrf-secret-32chars-minimum-02" \
+            -e ALLOW_DEV_MFA_STUB=true \
+            -e PORT=3001 \
+            diu-marketplace:ci-runner
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3001/api/v1/health; then break; fi
+            sleep 2
+          done
+          node -e "
+            (async () => {
+              const res = await fetch('http://127.0.0.1:3001/api/v1/auth/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', origin: 'https://marketplace.diu.edu.bd' },
+                body: JSON.stringify({ email: 'admin.demo@diu.edu.bd', password: process.env.SEED_DEV_PASSWORD || 'DiuMarket@2026!', totpCode: '123456', clientType: 'BROWSER' })
+              });
+              if (res.status !== 403) throw new Error('Expected 403 fail-closed MFA on non-loopback https origin, got ' + res.status);
+              const studentRes = await fetch('http://127.0.0.1:3001/api/v1/auth/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', origin: 'https://marketplace.diu.edu.bd' },
+                body: JSON.stringify({ email: 'rafiq.cse@diu.edu.bd', password: process.env.SEED_DEV_PASSWORD || 'DiuMarket@2026!', clientType: 'BROWSER' })
+              });
+              const cookies = studentRes.headers.getSetCookie().join('; ');
+              if (!cookies.includes('__Host-diu-session=') || !cookies.includes('Secure')) {
+                throw new Error('Expected __Host-diu-session + Secure cookie under HTTPS APP_URL, got: ' + cookies);
+              }
+              console.log('HTTPS_FAIL_CLOSED_AND_COOKIE_CHECK=PASS');
+            })().catch((e) => { console.error(e); process.exit(1); });
+          "
+          docker rm -f diu-ci-runner-produrl || true
+
+      - name: Install Playwright Chromium & Run E2E Against Live Docker Runner
+        env:
+          PLAYWRIGHT_SKIP_WEBSERVER: "true"
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:3000
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
+      - name: Audit Container Logs for Secret/PII Leaks & Tear Down
+        if: always()
+        run: |
+          LOGS="$(docker logs diu-ci-runner 2>&1 || true)"
+          echo "$LOGS"
+          if echo "$LOGS" | grep -E "ci-ephemeral-session-secret|ci-ephemeral-csrf-secret|DiuMarket@2026|passwordHash|rawStudentId"; then
+            echo "ERROR: Secret or sensitive field leaked to container logs!"
+            exit 1
+          fi
+          docker rm -f diu-ci-runner diu-ci-runner-produrl || true

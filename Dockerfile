@@ -32,6 +32,7 @@ COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 
 FROM base AS runner
 ENV NODE_ENV=production
+ENV MEDIA_STORAGE_ROOT=/var/app/private-media-quarantine
 RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nextjs
 
 COPY --from=prod-deps /app/node_modules ./node_modules
