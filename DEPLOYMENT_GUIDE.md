@@ -1,6 +1,6 @@
 # DIU Marketplace — Staging & Production Deployment Guide
 
-## 1. Hardened Container Architecture ([Dockerfile](file:///F:/Projects/DIU%20Marketplace/Dockerfile))
+## 1. Hardened Container Architecture ([Dockerfile](./Dockerfile))
 
 DIU Marketplace uses a canonical `npm@11.19.1` workflow (`package-lock.json`) and separates build, migration, and runtime responsibilities into isolated multi-stage targets:
 
@@ -23,7 +23,7 @@ DIU Marketplace uses a canonical `npm@11.19.1` workflow (`package-lock.json`) an
 - `clamav` (`--profile clamav`): `clamav/clamav:stable` (port `3310`) — live `clamd` `zINSTREAM` scanning
 - `migrate`, `app`, & `worker` (`--profile app`): Runs isolated `migrator` job first (`service_completed_successfully`), then launches hardened `runner` web & compiled outbox worker containers.
 
-See [.env.staging.example](file:///F:/Projects/DIU%20Marketplace/.env.staging.example) for staging variables and [.env.production.example](file:///F:/Projects/DIU%20Marketplace/.env.production.example) for production.
+See [.env.staging.example](./.env.staging.example) for staging variables and [.env.production.example](./.env.production.example) for production.
 
 ---
 
@@ -63,7 +63,7 @@ docker compose -f docker-compose.staging.yml --profile clamav --profile app up -
 Triggers: `push` (`main`, `develop`), `pull_request` (`main`, `develop`), and manual `workflow_dispatch`.
 
 - **`quality-and-tests`**: Runs `npm ci`, `npm audit --omit=dev --omit=optional`, `prisma validate` / `generate`, `typecheck`, `lint`, `npm test` (PGlite suite), `npm run build`, `npm run build:worker`, builds `migrator` & `runner`, and asserts inside `runner` that `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test`, `prisma/` migrations, and non-example `.env*` files are absent, user is non-root `nextjs`, `NODE_ENV=production`, `.prisma/client` & `dist-worker/workers/run-once.js` are present, and `npm audit --omit=dev --omit=optional` reports `0` vulnerabilities.
-- **`postgres16-staging-integration`**: Boots `postgres:16-alpine` and `redis:7-alpine`, builds `migrator` & `runner`, runs two-pass idempotent `migrator` `npx prisma migrate deploy`, runs PostgreSQL 16 integration suites (`postgres-staging.test.ts`, `workflows-api.test.ts`), seeds staging data, boots `runner` against PostgreSQL 16 + Redis 7, executes a live Prisma `SELECT` query + compiled `npm run worker:outbox` inside `runner`, runs [ci-smoke-http.mjs](file:///F:/Projects/DIU%20Marketplace/scripts/ci-smoke-http.mjs) + HTTPS non-loopback fail-closed MFA/cookie verification, runs Playwright Chromium E2E (`PLAYWRIGHT_SKIP_WEBSERVER=true`) against the running container, and scans container logs for leaked secrets/PII.
+- **`postgres16-staging-integration`**: Boots `postgres:16-alpine` and `redis:7-alpine`, builds `migrator` & `runner`, runs two-pass idempotent `migrator` `npx prisma migrate deploy`, runs PostgreSQL 16 integration suites (`postgres-staging.test.ts`, `workflows-api.test.ts`), seeds staging data, boots `runner` against PostgreSQL 16 + Redis 7, executes a live Prisma `SELECT` query + compiled `npm run worker:outbox` inside `runner`, runs [ci-smoke-http.mjs](./scripts/ci-smoke-http.mjs) + HTTPS non-loopback fail-closed MFA/cookie verification, runs Playwright Chromium E2E (`PLAYWRIGHT_SKIP_WEBSERVER=true`) against the running container, and scans container logs for leaked secrets/PII.
 
 ### Triggering CI Remotely (Authorized Step)
 
@@ -81,4 +81,4 @@ gh workflow run ci.yml --ref main
 
 1. Provision managed TLS PostgreSQL (`sslmode=require`), managed Redis 7+, private S3/R2 buckets (`BlockPublicAcls` / `BlockPublicPolicy`), dedicated ClamAV service (`freshclam`), and image resizing workers.
 2. Run `migrator` container (`npx prisma migrate deploy`) in a pre-deploy job after capturing a verified DB snapshot.
-3. Enable DIU institutional OIDC (`DIU_OIDC_ENABLED=true`), institutional SMTP (`587` STARTTLS + SPF/DKIM/DMARC), `>=32`-byte random `SESSION_SECRET`/`CSRF_SECRET`, `APP_URL=https://...`, and real `totp:<base32>` admin secrets; confirm `npm run verify:prod-env` exits `0`.
+3. Implement live OIDC route handlers (`/api/v1/auth/oidc/login` and `/api/v1/auth/oidc/callback`) and pass sandbox/staging IdP authentication & institutional eligibility acceptance testing before enabling DIU institutional OIDC (`DIU_OIDC_ENABLED=true`) or removing local fallback login; configure institutional SMTP (`587` STARTTLS + SPF/DKIM/DMARC), `>=32`-byte random `SESSION_SECRET`/`CSRF_SECRET`, `APP_URL=https://...`, and real `totp:<base32>` admin secrets; confirm `npm run verify:prod-env` exits `0`.

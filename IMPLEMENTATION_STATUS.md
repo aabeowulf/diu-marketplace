@@ -2,7 +2,7 @@
 
 ## 1. Staging Execution Verdict: **VERIFIED READY FOR STAGING**
 
-All core services in [docker-compose.staging.yml](file:///F:/Projects/DIU%20Marketplace/docker-compose.staging.yml) were booted locally via Docker Desktop (`29.9.2` / WSL2) and verified end-to-end with `USE_PGLITE=false`:
+All core services in [docker-compose.staging.yml](./docker-compose.staging.yml) were booted locally via Docker Desktop (`29.9.2` / WSL2) and verified end-to-end with `USE_PGLITE=false`:
 
 | Component / Gate | Runtime Executed | Observed Result |
 | :--- | :--- | :--- |

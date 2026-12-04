@@ -126,7 +126,8 @@
     "orm": "prisma@6.19.3 / @prisma/client@6.19.3 / @prisma/adapter-pg@6.19.3",
     "migrations": [
       "0001_initial_d16_schema",
-      "0002_d16_constraints_and_partial_indexes"
+      "0002_d16_constraints_and_partial_indexes",
+      "0003_policy_scope_uniqueness_and_nan_guards"
     ],
     "tableSummary": "53 authoritative D-16 tables (T01-T53) + 6 isolated provisional/auth adapter tables + _prisma_migrations (60 base tables)"
   },

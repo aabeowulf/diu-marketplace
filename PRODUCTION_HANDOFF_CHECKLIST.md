@@ -12,7 +12,7 @@ This checklist defines exact deliverables, credentials, permissions, and formal 
 
 - [ ] **Managed PostgreSQL 16+ Instance**:
   - Provision TLS-enforced instance (`?sslmode=require` in `DATABASE_URL`) with non-superuser least-privilege application role (DML only after migrations).
-  - Configure automated daily snapshots + Point-in-Time Recovery (PITR) and verify restore drill per [ROLLBACK_RUNBOOK.md](file:///F:/Projects/DIU%20Marketplace/ROLLBACK_RUNBOOK.md).
+  - Configure automated daily snapshots + Point-in-Time Recovery (PITR) and verify restore drill per [ROLLBACK_RUNBOOK.md](./ROLLBACK_RUNBOOK.md).
 - [ ] **Managed Redis 7+ Instance**:
   - Provision TLS/authenticated Redis (`REDIS_URL`) for distributed multi-replica rate limiting (`RATE_LIMIT_BACKEND=redis`).
 - [ ] **ClamAV Daemon Service**:
@@ -37,7 +37,9 @@ This checklist defines exact deliverables, credentials, permissions, and formal 
 - [ ] **Institutional Claims & Student Domains**:
   - Confirm authoritative student email domain rules (`@diu.edu.bd` / `@s.diu.edu.bd`) and verified student ID / enrollment status claim mapping.
 - [ ] **Operational Cutover Approval**:
-  - Authorize enabling `DIU_OIDC_ENABLED=true` and schedule phase-out of local `auth_adapter_*` staging fallback accounts.
+  - Implement live OIDC route handlers (`/api/v1/auth/oidc/login` and `/api/v1/auth/oidc/callback`) wired to the OIDC adapter (`src/lib/integrations/oidc.ts`) and institutional eligibility verification.
+  - Complete successful sandbox/staging IdP authentication and eligibility acceptance testing prior to enabling `DIU_OIDC_ENABLED=true` or phasing out local `auth_adapter_*` staging fallback accounts.
+  - Authorize enabling `DIU_OIDC_ENABLED=true` only after route wiring and sandbox/staging IdP verification sign-off.
 
 **Credentials / Approvals Supplied**: `DIU_OIDC_ISSUER`, `DIU_OIDC_CLIENT_ID`, `DIU_OIDC_CLIENT_SECRET`, `DIU_OIDC_REDIRECT_URI`, `DIU_OIDC_ENABLED=true`, written IT integration sign-off.
 
@@ -55,7 +57,7 @@ This checklist defines exact deliverables, credentials, permissions, and formal 
   - Disable/delete any synthetic staging credentials prior to opening ingress.
 - [ ] **Security Gate Sign-Off**:
   - Run `npm run verify:prod-env` inside target environment and confirm exit code `0`.
-  - Formally review and sign off on documented security exceptions for the 4 `HIGH` `devOptional` CLI advisories under `prisma@6.19.3` (`GHSA-ggr8-5vv4-36mx`, `GHSA-7589-6fvf-x4pw`) isolated strictly to the `migrator` / build CLI context (excluded from the `runner` runtime container, where `npm audit --omit=dev --omit=optional` reports `0 vulnerabilities`), and track the post-RC Prisma/Effect upgrade sprint (see [FINAL_SECURITY_REVIEW.md](file:///F:/Projects/DIU%20Marketplace/FINAL_SECURITY_REVIEW.md)).
+  - Formally review and sign off on documented security exceptions for the 4 `HIGH` `devOptional` CLI advisories under `prisma@6.19.3` (`GHSA-ggr8-5vv4-36mx`, `GHSA-7589-6fvf-x4pw`) isolated strictly to the `migrator` / build CLI context (excluded from the `runner` runtime container, where `npm audit --omit=dev --omit=optional` reports `0 vulnerabilities`), and track the post-RC Prisma/Effect upgrade sprint (see [FINAL_SECURITY_REVIEW.md](./FINAL_SECURITY_REVIEW.md)).
   - Approve public launch only after validating `GET /api/v1/admin/eligibility/cases` -> `401` and quarantine AV scan fail-closed enforcement.
 
 **Credentials / Approvals Supplied**: `SESSION_SECRET`, `CSRF_SECRET`, enrolled admin TOTP references, written Security Gate + Dependency Exception sign-off.

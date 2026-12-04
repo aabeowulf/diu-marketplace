@@ -10,7 +10,7 @@ This checklist governs transition from the verified local Docker staging build t
 - [ ] `npm run lint` (`0` errors, `0` warnings)
 - [ ] `npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts` (all tests pass against target PostgreSQL 16+)
 - [ ] `npm run build` completes without errors
-- [ ] `npm audit --omit=dev` reviewed against vulnerability policy (see [FINAL_SECURITY_REVIEW.md](file:///F:/Projects/DIU%20Marketplace/FINAL_SECURITY_REVIEW.md))
+- [ ] `npm audit --omit=dev` reviewed against vulnerability policy (see [FINAL_SECURITY_REVIEW.md](./FINAL_SECURITY_REVIEW.md))
 - [ ] Verify zero `TODO`/`FIXME` blockers and zero test/dev credentials in tracked files
 
 ---

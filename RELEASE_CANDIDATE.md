@@ -16,7 +16,7 @@
 | **Local Staging Verified** | **VERIFIED** | Full 5-container local Docker stack (`PostgreSQL 16.16`, `Redis 7`, `SeaweedFS S3`, `Mailpit`, `ClamAV`) verified `26/26` + `4/4` E2E on `a0a41a8`; host PGlite + compiled worker + `npm run verify:prod-env` verified cleanly on RC2/RC3. |
 | **Production Infrastructure** | **PENDING** | Managed PostgreSQL 16+ (`sslmode=require`), Managed Redis 7+, private S3/R2 buckets, production ClamAV, and authenticated SMTP relay not provisioned. |
 | **Institutional Approvals** | **PENDING** | DIU IT/OIDC client registration, Security Administrator TOTP + migrator exception sign-off, and Legal/Governance ratification pending. |
-| **Public Production Deployment** | **NOT AUTHORIZED (`HOLD`)** | Do **not** expose publicly until all external infrastructure, credential, and governance gates in [PRODUCTION_HANDOFF_CHECKLIST.md](file:///F:/Projects/DIU%20Marketplace/PRODUCTION_HANDOFF_CHECKLIST.md) are signed off. |
+| **Public Production Deployment** | **NOT AUTHORIZED (`HOLD`)** | Do **not** expose publicly until all external infrastructure, credential, and governance gates in [PRODUCTION_HANDOFF_CHECKLIST.md](./PRODUCTION_HANDOFF_CHECKLIST.md) are signed off. |
 
 ---
 
@@ -38,11 +38,11 @@
 
 ## 3. Release Artifacts
 
-- [RELEASE_MANIFEST.json](file:///F:/Projects/DIU%20Marketplace/RELEASE_MANIFEST.json)
-- [PRODUCTION_HANDOFF_CHECKLIST.md](file:///F:/Projects/DIU%20Marketplace/PRODUCTION_HANDOFF_CHECKLIST.md)
-- [FINAL_SECURITY_REVIEW.md](file:///F:/Projects/DIU%20Marketplace/FINAL_SECURITY_REVIEW.md)
-- [DEPLOYMENT_GUIDE.md](file:///F:/Projects/DIU%20Marketplace/DEPLOYMENT_GUIDE.md)
-- [ROLLBACK_RUNBOOK.md](file:///F:/Projects/DIU%20Marketplace/ROLLBACK_RUNBOOK.md)
-- [PRODUCTION_GO_LIVE_CHECKLIST.md](file:///F:/Projects/DIU%20Marketplace/PRODUCTION_GO_LIVE_CHECKLIST.md)
-- [PRODUCTION_ENVIRONMENT_TEMPLATE.md](file:///F:/Projects/DIU%20Marketplace/PRODUCTION_ENVIRONMENT_TEMPLATE.md)
-- [KNOWN_LIMITATIONS.md](file:///F:/Projects/DIU%20Marketplace/KNOWN_LIMITATIONS.md)
+- [RELEASE_MANIFEST.json](./RELEASE_MANIFEST.json)
+- [PRODUCTION_HANDOFF_CHECKLIST.md](./PRODUCTION_HANDOFF_CHECKLIST.md)
+- [FINAL_SECURITY_REVIEW.md](./FINAL_SECURITY_REVIEW.md)
+- [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md)
+- [ROLLBACK_RUNBOOK.md](./ROLLBACK_RUNBOOK.md)
+- [PRODUCTION_GO_LIVE_CHECKLIST.md](./PRODUCTION_GO_LIVE_CHECKLIST.md)
+- [PRODUCTION_ENVIRONMENT_TEMPLATE.md](./PRODUCTION_ENVIRONMENT_TEMPLATE.md)
+- [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md)

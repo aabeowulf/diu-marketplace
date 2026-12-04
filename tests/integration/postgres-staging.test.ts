@@ -88,13 +88,98 @@ describe('PostgreSQL 16 Staging Schema, Constraints, Transactions & Recovery', (
     const db = getDb();
     const shop = await db.shop.findFirstOrThrow();
     const prodCat = await db.productCategory.findFirstOrThrow();
+    const admin = await db.account.findFirstOrThrow();
 
     // Direct SQL violation of DATA-015 pricing check constraint must fail in Postgres
-    await assert.rejects(() =>
-      db.$executeRaw`
-        INSERT INTO product (id, shop_id, product_category_id, title, pricing_mode, base_price, product_status)
-        VALUES (${crypto.randomUUID()}::uuid, ${shop.id}::uuid, ${prodCat.id}::uuid, 'Bad Price', 'FIXED_PRICE'::"PricingMode", -50.00, 'DRAFT'::"ProductStatus")
-      `
+    await assert.rejects(
+      () =>
+        db.$executeRaw`
+          INSERT INTO product (id, shop_id, product_category_id, title, short_description, pricing_mode, base_price, product_status, created_by_account_id, updated_at)
+          VALUES (${crypto.randomUUID()}::uuid, ${shop.id}::uuid, ${prodCat.id}::uuid, 'Bad Price', 'Negative price check', 'FIXED_PRICE'::"PricingMode", -50.00, 'DRAFT'::"ProductStatus", ${admin.id}::uuid, NOW())
+        `,
+      /chk_product_price_mode/
+    );
+
+    // Numeric NaN rejection on product.base_price and product_variant.price_override (migration 0003)
+    await assert.rejects(
+      () =>
+        db.$executeRaw`
+          INSERT INTO product (id, shop_id, product_category_id, title, short_description, pricing_mode, base_price, product_status, created_by_account_id, updated_at)
+          VALUES (${crypto.randomUUID()}::uuid, ${shop.id}::uuid, ${prodCat.id}::uuid, 'NaN Price', 'Invalid NaN price', 'FIXED_PRICE'::"PricingMode", 'NaN'::numeric, 'DRAFT'::"ProductStatus", ${admin.id}::uuid, NOW())
+        `,
+      /chk_product_price_mode/
+    );
+    const validProductId = crypto.randomUUID();
+    await db.$executeRaw`
+      INSERT INTO product (id, shop_id, product_category_id, title, short_description, pricing_mode, base_price, product_status, created_by_account_id, updated_at)
+      VALUES (${validProductId}::uuid, ${shop.id}::uuid, ${prodCat.id}::uuid, 'Finite Price Product', 'Valid finite price', 'FIXED_PRICE'::"PricingMode", 150.00, 'DRAFT'::"ProductStatus", ${admin.id}::uuid, NOW())
+    `;
+
+    const existingProd = await db.product.findFirstOrThrow();
+    await assert.rejects(
+      () =>
+        db.$executeRaw`
+          INSERT INTO product_variant (id, product_id, variant_label, option_values, price_override)
+          VALUES (${crypto.randomUUID()}::uuid, ${existingProd.id}::uuid, 'NaN Variant', '{}'::jsonb, 'NaN'::numeric)
+        `,
+      /chk_product_variant_price_positive/
+    );
+    await db.$executeRaw`
+      INSERT INTO product_variant (id, product_id, variant_label, option_values, price_override)
+      VALUES (${crypto.randomUUID()}::uuid, ${existingProd.id}::uuid, 'Finite Variant', '{}'::jsonb, 199.00)
+    `;
+
+    // Scoped policy uniqueness across distinct scope_id values + NULLS NOT DISTINCT for GLOBAL (migration 0003)
+    const catA = crypto.randomUUID();
+    const catB = crypto.randomUUID();
+    await db.platformPolicy.create({
+      data: {
+        policyKey: 'category_test_policy',
+        scopeType: 'PRODUCT_CATEGORY',
+        scopeId: catA,
+        policyValue: { enabled: true },
+        version: 1,
+        updatedByAccountId: admin.id,
+      },
+    });
+    await db.platformPolicy.create({
+      data: {
+        policyKey: 'category_test_policy',
+        scopeType: 'PRODUCT_CATEGORY',
+        scopeId: catB,
+        policyValue: { enabled: false },
+        version: 1,
+        updatedByAccountId: admin.id,
+      },
+    });
+    const globalTestKey = `global_test_policy_${crypto.randomUUID().slice(0, 8)}`;
+    await db.platformPolicy.create({
+      data: {
+        policyKey: globalTestKey,
+        scopeType: 'GLOBAL',
+        scopeId: null,
+        policyValue: { maxMembers: 10 },
+        version: 1,
+        updatedByAccountId: admin.id,
+      },
+    });
+    await assert.rejects(
+      () =>
+        db.platformPolicy.create({
+          data: {
+            policyKey: globalTestKey,
+            scopeType: 'GLOBAL',
+            scopeId: null,
+            policyValue: { maxMembers: 12 },
+            version: 1,
+            updatedByAccountId: admin.id,
+          },
+        }),
+      (err: unknown) =>
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        (err as { code?: string }).code === 'P2002'
     );
 
     // Transaction rollback check: aborted transaction must persist zero rows

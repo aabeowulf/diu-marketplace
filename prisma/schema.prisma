@@ -1261,7 +1261,7 @@ model PlatformPolicy {
 
   updatedBy Account @relation(fields: [updatedByAccountId], references: [id], onDelete: Restrict)
 
-  @@unique([policyKey, scopeType, version])
+  @@unique([policyKey, scopeType, scopeId, version])
   @@map("platform_policy")
 }
 

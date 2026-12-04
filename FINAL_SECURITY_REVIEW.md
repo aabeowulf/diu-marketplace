@@ -7,7 +7,7 @@ Independent code, dependency, container-packaging, and live CI container securit
 - **Critical / Moderate / Low Dependencies**: `0 critical`, `0 moderate`, `0 low`.
 - **Production Runtime Image (`Dockerfile` `runner` / `npm ci --omit=dev --omit=optional`)**: **`found 0 vulnerabilities`** verified inside the built `diu-marketplace:ci-runner` container during CI Run `47302804500` (`.prisma/client` preserved; `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test`, `prisma/` migrations, and non-example `.env*` files verified absent; non-root `nextjs` user enforced; `MEDIA_STORAGE_ROOT=/var/app/private-media-quarantine`).
 - **Live CI Container Verification (Run `47302804500`)**: Both `G1/G2` (`144938276109`) and `G3` (`144938276544`) passed end-to-end: `migrator` two-pass idempotency on PostgreSQL 16.16, `RUNNER_DB_QUERY` + compiled outbox worker inside `diu-ci-runner`, `ci-smoke-http.mjs`, non-loopback `https://marketplace.diu.edu.bd` fail-closed MFA (`403`) + `__Host-diu-session; Secure` check (`HTTPS_FAIL_CLOSED_AND_COOKIE_CHECK=PASS`), `4/4` Playwright E2E (`4.9s`), and zero secret/PII leaks in `docker logs`.
-- **Resolved Production Advisory (`zod` `HIGH`)**: `GHSA-mrhx-c7xc-m3w5` (`zod <4.6.6` CWE-770) resolved via `zod@4.6.7` + `128 KB` JSON body cap (`413 PAYLOAD_TOO_LARGE`) in [envelope.ts](file:///F:/Projects/DIU%20Marketplace/src/lib/envelope.ts).
+- **Resolved Production Advisory (`zod` `HIGH`)**: `GHSA-mrhx-c7xc-m3w5` (`zod <4.6.6` CWE-770) resolved via `zod@4.6.7` + `128 KB` JSON body cap (`413 PAYLOAD_TOO_LARGE`) in [envelope.ts](./src/lib/envelope.ts).
 
 ---
 
@@ -18,8 +18,8 @@ Independent code, dependency, container-packaging, and live CI container securit
    - `package-lock.json` classifies `prisma`, `@prisma/config`, `deepmerge-ts`, and `effect` as `devOptional: true`, which `npm audit --omit=dev` retains.
    - `npm audit --omit=dev --omit=optional` excludes those CLI/optional-peer nodes and reports **`found 0 vulnerabilities`**.
 2. **Elimination of Lockfile Drift**:
-   - Conflicting `pnpm-lock.yaml` and `pnpm-workspace.yaml` were removed; `"packageManager": "npm@11.19.1"` is declared in [package.json](file:///F:/Projects/DIU%20Marketplace/package.json), and clean `npm ci` eliminated historical `.pnpm` symlinks (`npm ls` shows zero `ELSPROBLEMS`).
-3. **Elimination of `devOptional` Dependencies from Production Runtime Image ([Dockerfile](file:///F:/Projects/DIU%20Marketplace/Dockerfile))**:
+   - Conflicting `pnpm-lock.yaml` and `pnpm-workspace.yaml` were removed; `"packageManager": "npm@11.19.1"` is declared in [package.json](./package.json), and clean `npm ci` eliminated historical `.pnpm` symlinks (`npm ls` shows zero `ELSPROBLEMS`).
+3. **Elimination of `devOptional` Dependencies from Production Runtime Image ([Dockerfile](./Dockerfile))**:
    - Previously, `Dockerfile` copied all `/app/node_modules` from `builder` into `runner`.
    - In `v1.0.0-rc.2`, `prod-deps` runs `npm ci --omit=dev --omit=optional --ignore-scripts` and copies ONLY `node_modules/.prisma` generated during `builder`. Database migrations run separately via the **`migrator`** target (`npx prisma migrate deploy`), and the outbox worker runs compiled `dist-worker/workers/run-once.js` cleanly via `node scripts/worker-run.mjs` without `tsx`.
    - Verified empirically both locally and in GitHub Actions Run `47302804500` (`diu-marketplace:ci-runner` passes `npm audit --omit=dev --omit=optional` -> `0 vulnerabilities`, executes real `RUNNER_DB_QUERY` on PostgreSQL 16.16, and executes compiled `worker:outbox` without `tsx`).
