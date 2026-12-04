@@ -1,6 +1,6 @@
 # DIU Marketplace — Production Handoff & Role Responsibility Checklist (`v1.0.0-rc.3`)
 
-This checklist defines exact deliverables, credentials, permissions, and formal approvals required from each stakeholder group before deploying `v1.0.0-rc.3` (CI-verified commit `e0e080f22991af2336e0595e07704e49b9f8f678`, GitHub Actions Run `47302804500`, canonical `package-lock.json` SHA-256 `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`; prior tags `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e` and `v1.0.0-rc.2` at `adf10706b8f55579538eb2d52b633c18f5c79e2d` preserved untouched) to production.
+This checklist defines exact deliverables, credentials, permissions, and formal approvals required from each stakeholder group before deploying `v1.0.0-rc.3` (CI-verified commit `e0e080f22991af2336e0595e07704e49b9f8f678`, GitHub Actions Run `47302804500`, canonical `package-lock.json` SHA-256 `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`; prior tags `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e` and `v1.0.0-rc.2` at `adf107066550e2e286fe60da5206a6485d48fcaa` preserved untouched) to production.
 
 > **Strict Policy**: Engineering must never generate placeholder or production credentials, assume institutional approvals, or enable production deployment on unprovisioned infrastructure.
 

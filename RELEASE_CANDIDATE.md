@@ -2,7 +2,7 @@
 
 **Candidate Version**: `v1.0.0-rc.3`  
 **Release Date**: `2026-12-04`  
-**Git Branch / Tags**: `main` -> annotated tag **`v1.0.0-rc.3`** (verified CI commit **`e0e080f`** / `e0e080f22991af2336e0595e07704e49b9f8f678` + RC3 release doc commit; prior tags **`v1.0.0-rc.1`** at `b930c26154873be21c41fb52cdfa890e98308b5e` and **`v1.0.0-rc.2`** at `adf10706b8f55579538eb2d52b633c18f5c79e2d` preserved untouched)  
+**Git Branch / Tags**: `main` -> annotated tag **`v1.0.0-rc.3`** (verified CI commit **`e0e080f`** / `e0e080f22991af2336e0595e07704e49b9f8f678` + RC3 release doc commit; prior tags **`v1.0.0-rc.1`** at `b930c26154873be21c41fb52cdfa890e98308b5e` and **`v1.0.0-rc.2`** at `adf107066550e2e286fe60da5206a6485d48fcaa` preserved untouched)  
 **GitHub Actions Run ID**: [`47302804500`](https://github.com/aabeowulf/diu-marketplace/actions/runs/47302804500) (**G1/G2** & **G3** both `success`)  
 **Canonical Package Manager & Lockfile**: `npm@11.19.1` (`package-lock.json` SHA-256: `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`)
 

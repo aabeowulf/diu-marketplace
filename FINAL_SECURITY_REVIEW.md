@@ -2,7 +2,7 @@
 
 ## 1. Executive Summary
 
-Independent code, dependency, container-packaging, and live CI container security review finalized for Release Candidate **`v1.0.0-rc.3`** (verified CI commit **`e0e080f`** / `e0e080f22991af2336e0595e07704e49b9f8f678`, GitHub Actions Run [`47302804500`](https://github.com/aabeowulf/diu-marketplace/actions/runs/47302804500); prior tags `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e` and `v1.0.0-rc.2` at `adf10706b8f55579538eb2d52b633c18f5c79e2d` preserved untouched).
+Independent code, dependency, container-packaging, and live CI container security review finalized for Release Candidate **`v1.0.0-rc.3`** (verified CI commit **`e0e080f`** / `e0e080f22991af2336e0595e07704e49b9f8f678`, GitHub Actions Run [`47302804500`](https://github.com/aabeowulf/diu-marketplace/actions/runs/47302804500); prior tags `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e` and `v1.0.0-rc.2` at `adf107066550e2e286fe60da5206a6485d48fcaa` preserved untouched).
 
 - **Critical / Moderate / Low Dependencies**: `0 critical`, `0 moderate`, `0 low`.
 - **Production Runtime Image (`Dockerfile` `runner` / `npm ci --omit=dev --omit=optional`)**: **`found 0 vulnerabilities`** verified inside the built `diu-marketplace:ci-runner` container during CI Run `47302804500` (`.prisma/client` preserved; `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test`, `prisma/` migrations, and non-example `.env*` files verified absent; non-root `nextjs` user enforced; `MEDIA_STORAGE_ROOT=/var/app/private-media-quarantine`).
