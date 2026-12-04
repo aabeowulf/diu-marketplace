@@ -3,20 +3,45 @@
     "name": "DIU Marketplace",
     "version": "v1.0.0-rc.1",
     "releaseDate": "2026-12-03",
+    "handoffAuditDate": "2026-12-04",
     "branch": "main",
     "tag": "v1.0.0-rc.1",
+    "tagCommit": "b930c26154873be21c41fb52cdfa890e98308b5e",
     "sourceCommit": "a0a41a8ad0d114f13e778af9a972c2eca7712514",
-    "sourceCommitNote": "Immutable verified codebase commit SHA preceding release manifest/doc tagging commit"
+    "sourceCommitNote": "Immutable verified application code commit SHA tagged downstream at b930c26 (v1.0.0-rc.1); post-tag commit on main records resolved audit classification and Prisma v7 assessment without altering application code."
   },
   "dependencies": {
-    "packageManager": "npm",
+    "packageManager": "npm (CI/Dockerfile) with synchronized pnpm-lock.yaml",
     "lockfile": "package-lock.json",
     "lockfileSha256": "BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720",
+    "pnpmLockfile": "pnpm-lock.yaml",
+    "pnpmLockfileSha256": "6B457CAD7726939FAF5F3F8A67269C03B0286A58227E347CD4D153A845AA7D0C",
     "npmAuditSummary": {
-      "critical": 0,
-      "high": 4,
-      "moderate": 0,
-      "low": 0,
+      "fullAudit": {
+        "critical": 0,
+        "high": 4,
+        "moderate": 0,
+        "low": 0,
+        "dependenciesEvaluated": 593
+      },
+      "omitDev": {
+        "critical": 0,
+        "high": 4,
+        "moderate": 0,
+        "low": 0,
+        "reason": "prisma@6.19.3 is in root devDependencies AND is an optional peerDependency of production @prisma/client@6.19.3 (package-lock marks prisma/@prisma/config/deepmerge-ts/effect as devOptional: true, which npm audit --omit=dev does not exclude)"
+      },
+      "omitDevAndOptional": {
+        "critical": 0,
+        "high": 0,
+        "moderate": 0,
+        "low": 0,
+        "command": "npm audit --omit=dev --omit=optional"
+      },
+      "pnpmAudit": {
+        "prod": "1 high (effect@3.21.0 via optional peer of unused @hookform/resolvers@5.9.2)",
+        "full": "2 high (deepmerge-ts@7.1.5, effect@3.21.0)"
+      },
       "resolvedInRc1": [
         {
           "advisory": "GHSA-mrhx-c7xc-m3w5",
@@ -27,19 +52,63 @@
           "defenseInDepth": "131072-byte raw JSON request cap added in src/lib/envelope.ts"
         }
       ],
-      "documentedExceptions": [
+      "unresolvedExceptions": [
         {
-          "rootPackage": "prisma@6.19.3 (devDependencies CLI/migration tooling)",
-          "dependencyChain": "prisma -> @prisma/config -> [deepmerge-ts <8.0.0, effect <=3.22.0]",
-          "advisories": [
-            "GHSA-ggr8-5vv4-36mx (deepmerge-ts stack exhaustion)",
-            "GHSA-7589-6fvf-x4pw (effect Schema.TemplateLiteral ReDoS)"
-          ],
-          "severity": "high (4 audit nodes across prisma, @prisma/config, deepmerge-ts, effect)",
-          "runtimeExposure": "None in Next.js HTTP request path (src/ imports @prisma/client and @prisma/adapter-pg only)",
-          "fixPath": "prisma@7.10.1+ (breaking semver-major upgrade scheduled post-RC1)"
+          "ghsaId": "GHSA-ggr8-5vv4-36mx",
+          "affectedPackage": "deepmerge-ts",
+          "installedVersion": "7.1.5",
+          "vulnerableRange": "<8.0.0",
+          "severity": "HIGH",
+          "dependencyClassification": "Transitive via prisma@6.19.3 (devDependencies + optional peer of @prisma/client@6.19.3 -> devOptional: true in package-lock.json); 0 runtime imports in src/",
+          "dependencyChain": "prisma@6.19.3 -> @prisma/config@6.19.3 -> deepmerge-ts@7.1.5",
+          "runtimeExposure": "None in Next.js HTTP handlers or src/ workers; present on disk in current Dockerfile node_modules unless pruned before runner stage.",
+          "mitigation": "Trusted schema/config inputs only during build/migration CLI; verify zero prod+non-optional vulnerabilities via npm audit --omit=dev --omit=optional.",
+          "residualRisk": "Low in Next.js runtime (unused on request path); CLI stack exhaustion if given maliciously recursive Prisma config; non-zero container footprint until Dockerfile omits optional/dev deps in runner.",
+          "responsibleReviewer": "Security Administrator & Technical Infrastructure Owner",
+          "requiredApproval": "Written Security Administrator exception sign-off + post-RC1 Prisma v7/effect>=3.22.1 upgrade sprint",
+          "status": "OPEN_DOCUMENTED_EXCEPTION"
+        },
+        {
+          "ghsaId": "GHSA-7589-6fvf-x4pw",
+          "affectedPackage": "effect",
+          "installedVersion": "3.21.0",
+          "vulnerableRange": "<=3.22.0",
+          "severity": "HIGH",
+          "dependencyClassification": "Transitive via prisma@6.19.3 -> @prisma/config@6.19.3 (devOptional: true in package-lock.json); also linked as optional peer of unused @hookform/resolvers@5.9.2 in pnpm-lock.yaml.",
+          "dependencyChain": "prisma@6.19.3 -> @prisma/config@6.19.3 -> effect@3.21.0 (and @hookform/resolvers@5.9.2 -> effect@3.21.0 under pnpm)",
+          "runtimeExposure": "None in src/, scripts/, or prisma/seed.ts (zero imports of effect, @prisma/config, or @hookform/resolvers). Note: @prisma/config@7.10.1 still pins effect@3.20.0.",
+          "mitigation": "Zero runtime invocation; Schema.TemplateLiteral is never exposed to untrusted input; use npm ci / --omit=optional pruning cleanly.",
+          "residualRisk": "Low in runtime (not imported); present in CLI toolchain until Prisma ships @prisma/config with effect >= 3.22.1 and optional @hookform/resolvers dependency is removed or upgraded.",
+          "responsibleReviewer": "Security Administrator & Technical Infrastructure Owner",
+          "requiredApproval": "Written Security Administrator exception sign-off + post-RC1 upgrade plan execution",
+          "status": "OPEN_DOCUMENTED_EXCEPTION"
+        },
+        {
+          "ghsaId": "GHSA-ggr8-5vv4-36mx / GHSA-7589-6fvf-x4pw (npm rollup)",
+          "affectedPackage": "@prisma/config and prisma",
+          "installedVersion": "6.19.3",
+          "vulnerableRange": "@prisma/config >=6.13.0-dev.1; prisma 6.13.0-dev.1 - 7.10.0 || 7.11.0-dev.1 - 8.1.0-dev.4",
+          "severity": "HIGH",
+          "dependencyClassification": "prisma declared in devDependencies + peerOptional of @prisma/client@6.19.3 (devOptional: true in package-lock.json)",
+          "dependencyChain": "prisma@6.19.3 -> @prisma/config@6.19.3 -> [deepmerge-ts@7.1.5, effect@3.21.0]",
+          "runtimeExposure": "None in Next.js web handlers; deploy-time CLI only (npx prisma generate / migrate deploy).",
+          "mitigation": "Hold Prisma at 6.19.3 for RC1 freeze; do not force-upgrade without Prisma v7+ schema/adapter/PGlite migration.",
+          "residualRisk": "Managed as documented RC1 exception until Prisma v7+/v8+ eliminates effect<=3.22.0 cleanly.",
+          "responsibleReviewer": "Security Administrator & Technical Infrastructure Owner",
+          "requiredApproval": "Written Security Administrator exception sign-off",
+          "status": "OPEN_DOCUMENTED_EXCEPTION"
         }
-      ]
+      ],
+      "prismaUpgradeAssessment": {
+        "recommendedForRc1": false,
+        "summary": "Prisma v7 (7.10.1) is breaking across prisma/schema.prisma (removes datasource url = env(...), requires prisma.config.ts), @prisma/client@7.x + @prisma/adapter-pg@7.x, and pglite-prisma-adapter (must bump 0.6.0 -> 0.7.2+). Crucially, registry inspection confirms @prisma/config@7.10.1 still depends on effect@3.20.0 (<=3.22.0), so upgrading to 7.10.1 would break RC1 stability without resolving GHSA-7589-6fvf-x4pw.",
+        "postRc1UpgradeSteps": [
+          "1. Create isolated post-RC1 branch targeting Prisma release whose @prisma/config resolves deepmerge-ts >= 8.0.0 AND effect >= 3.22.1 (or remove unused @hookform/resolvers if no longer needed).",
+          "2. Add prisma.config.ts, update prisma/schema.prisma datasource/generator config per Prisma v7+ migration guide, and upgrade prisma, @prisma/client, @prisma/adapter-pg, and pglite-prisma-adapter (>=0.7.2) together.",
+          "3. Re-run npx prisma generate, npx prisma migrate deploy against PostgreSQL 16+, ensures PGlite bootstrap passes, and run full 26 unit/integration + 4 Playwright E2E tests.",
+          "4. Update Dockerfile runner stage so builder devOptional CLI packages (prisma/@prisma/config) are excluded from the runtime container image."
+        ]
+      }
     }
   },
   "database": {
@@ -63,31 +132,35 @@
     },
     "build": {
       "command": "npm run build",
-      "status": "PASS (Next.js 16.5.0 webpack build compiled in 48s; TypeScript finished in 44s; all routes built cleanly)"
+      "status": "PASS (Next.js 16.4.6 webpack build compiled in 54s; 48/48 static pages + all dynamic routes built)"
     },
     "automatedTests": {
-      "environment": "Live Docker staging stack (PostgreSQL 16.16, Redis 7, SeaweedFS S3, Mailpit SMTP, ClamAV daemon)",
-      "command": "npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts",
-      "suites": 5,
-      "passed": 26,
-      "failed": 0,
-      "skipped": 0,
-      "durationMs": 38890.1568,
-      "suiteBreakdown": {
-        "adapters": 6,
-        "postgres-staging": 4,
-        "staging-services": 5,
-        "workflows-api": 2,
-        "domain-rules": 9
+      "latestPostDocUpdateRun": {
+        "environment": "Offline PGlite + isolated adapter/domain regression (Docker staging services offline)",
+        "command": "npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts",
+        "suitesExecuted": 4,
+        "suitesSkipped": 1,
+        "skippedSuite": "Live Docker Staging External Services (0/1 suites skipped via STAGING_SERVICES_LIVE!=true)",
+        "passed": 21,
+        "failed": 0
+      },
+      "liveStagingCodeCommitRun": {
+        "commit": "a0a41a8ad0d114f13e778af9a972c2eca7712514",
+        "environment": "Live Docker staging stack (PostgreSQL 16.16, Redis 7, SeaweedFS S3, Mailpit SMTP, ClamAV)",
+        "command": "npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts",
+        "suites": 5,
+        "passed": 26,
+        "failed": 0,
+        "skipped": 0
       }
     },
     "e2eTests": {
+      "commit": "a0a41a8ad0d114f13e778af9a972c2eca7712514",
       "command": "npm run test:e2e",
       "environment": "Playwright Chromium against live next start + Docker staging services",
       "passed": 4,
       "failed": 0,
-      "skipped": 0,
-      "duration": "28.7s"
+      "skipped": 0
     }
   },
   "knownLimitations": [
@@ -97,7 +170,7 @@
     "Quarantine uploads use server capability tokens (/api/v1/media/quarantine-upload/{mediaId}) rather than direct browser presigned S3 PUT URLs.",
     "Production Admin accounts must enroll hardware/TOTP secrets (totp:<base32>); ALLOW_DEV_MFA_STUB is strictly ignored outside loopback hosts in NODE_ENV=production.",
     "GAP-02 (ShopOwnershipTransfer), GAP-20 ShopStatus reconciliation, and SHOP_DELETION_RECOVERY_DAYS await formal institutional legal/product ratification.",
-    "prisma@6.19.3 CLI tooling carries 4 high transitive advisories requiring a coordinated Prisma v7 major migration post-RC1."
+    "4 high transitive npm advisories remain documented exceptions under prisma@6.19.3 (devOptional CLI tree); npm audit --omit=dev --omit=optional reports 0 vulnerabilities."
   ],
   "outstandingProductionGates": [
     "Provision managed PostgreSQL 16+ (sslmode=require, PITR backups, verified restore drill)",
@@ -106,7 +179,8 @@
     "Provision authenticated production SMTP relay with SPF, DKIM, and DMARC records",
     "Generate and inject independent >=32-byte SESSION_SECRET and CSRF_SECRET into Secret Manager",
     "Enroll TOTP/hardware MFA for all production Admin accounts and pass npm run verify:prod-env (exit 0)",
+    "Obtain Security Administrator sign-off on documented Prisma@6.19.3 dependency exceptions",
     "Obtain Legal / Institutional sign-off on Terms, Privacy Policy, Data Retention, GAP-02, and GAP-20 policies",
-    "Create staging-to-production deployment, WAF/CDN ingress, and monitoring alerting before public traffic"
+    "Verify clean production container dependency pruning or follow post-RC1 Prisma/Effect upgrade schedule before public rollout"
   ]
 }

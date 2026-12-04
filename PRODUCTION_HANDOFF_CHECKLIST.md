@@ -1,6 +1,6 @@
 # DIU Marketplace — Production Handoff & Role Responsibility Checklist (`v1.0.0-rc.1`)
 
-This checklist defines exact deliverables, credentials, permissions, and formal approvals required from each stakeholder group before deploying `v1.0.0-rc.1` (code commit `a0a41a8ad0d114f13e778af9a972c2eca7712514`, lockfile SHA-256 `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`) to production.
+This checklist defines exact deliverables, credentials, permissions, and formal approvals required from each stakeholder group before deploying `v1.0.0-rc.1` (code commit `a0a41a8ad0d114f13e778af9a972c2eca7712514`, tag `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e`, `package-lock.json` SHA-256 `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`, `pnpm-lock.yaml` SHA-256 `6B457CAD7726939FAF5F3F8A67269C03B0286A58227E347CD4D153A845AA7D0C`) to production.
 
 > **Strict Policy**: Engineering must never generate placeholder or production credentials, assume institutional approvals, or enable production deployment on unprovisioned infrastructure.
 
@@ -55,7 +55,7 @@ This checklist defines exact deliverables, credentials, permissions, and formal 
   - Disable/delete any synthetic staging credentials prior to opening ingress.
 - [ ] **Security Gate Sign-Off**:
   - Run `npm run verify:prod-env` inside target environment and confirm exit code `0`.
-  - Formally review and accept RC1 security exception for the 4 non-runtime `prisma@6.19.3` CLI/migration transitive `HIGH` advisories (`GHSA-ggr8-5vv4-36mx`, `GHSA-7589-6fvf-x4pw`) until post-RC1 Prisma v7 migration (see [FINAL_SECURITY_REVIEW.md](file:///F:/Projects/DIU%20Marketplace/FINAL_SECURITY_REVIEW.md)).
+  - Formally review and sign off on RC1 documented security exceptions for the 4 `HIGH` `devOptional` CLI advisories under `prisma@6.19.3` (`GHSA-ggr8-5vv4-36mx`, `GHSA-7589-6fvf-x4pw`; `npm audit --omit=dev --omit=optional` reports `0 vulnerabilities`) and track the post-RC1 Prisma/Effect upgrade & container pruning plan (see [FINAL_SECURITY_REVIEW.md](file:///F:/Projects/DIU%20Marketplace/FINAL_SECURITY_REVIEW.md)).
   - Approve public launch only after validating `GET /api/v1/admin/eligibility/cases` -> `401` and quarantine AV scan fail-closed enforcement.
 
 **Credentials / Approvals Supplied**: `SESSION_SECRET`, `CSRF_SECRET`, enrolled admin TOTP references, written Security Gate + Dependency Exception sign-off.
