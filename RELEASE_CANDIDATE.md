@@ -3,7 +3,7 @@
 **Candidate Version**: `v1.0.0-rc.2`  
 **Release Date**: `2026-12-04`  
 **Workspace**: `F:/Projects/DIU Marketplace`  
-**Git Branch / Tags**: `main` -> annotated tag **`v1.0.0-rc.2`** (hardened runtime/packaging commit `7b6c0ca96270360cc38807c6a334cbf48ff6e5d7` + release doc commit; prior tag **`v1.0.0-rc.1`** preserved untouched at `b930c26154873be21c41fb52cdfa890e98308b5e`; local-only, not pushed remotely)  
+**Git Branch / Tags**: `main` -> latest CI/container-verification commit `70007e6f84643d7ae4540a6a1ec3d30803f1b986`; prior annotated tags **`v1.0.0-rc.1`** (`b930c26154873be21c41fb52cdfa890e98308b5e`) and **`v1.0.0-rc.2`** (`adf10706b8f55579538eb2d52b633c18f5c79e2d`) preserved untouched locally (not pushed remotely)  
 **Canonical Package Manager & Lockfile**: `npm@11.19.1` (`package-lock.json` SHA-256: `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`; conflicting `pnpm-lock.yaml` & `pnpm-workspace.yaml` removed)
 
 ---
@@ -30,10 +30,11 @@
 | **Migrator/Dev Audit** | `npm audit` | `0 critical, 0 moderate, 0 low, 4 high` (`prisma@6.19.3` `devOptional` CLI tree; documented exceptions) |
 | **Prod Env Guard** | `npm run verify:prod-env` | Fail-closed exit `1` rejecting non-prod `NODE_ENV`, HTTP `APP_URL`, missing secrets, staging backends |
 | **Static Analysis** | TypeScript 5.8.3 + ESLint 9.26.0 | `npm run typecheck` (`0` errors); `npm run lint` (`0` errors, `0` warnings) |
-| **Production Build & Compiled Worker** | `Next.js 16.5.0` webpack + `tsc -p tsconfig.worker.json` | Next build passed (`23.3s`, `48/48` static pages); `worker:outbox` ran compiled JS cleanly (`exit 0`) |
+| **Production Build & Compiled Worker** | `Next.js 16.5.0` webpack + `tsc -p tsconfig.worker.json` | Next build passed (`12.7s`, `48/48` static pages); `worker:outbox` ran compiled JS cleanly (`exit 0`) |
+| **Live HTTP API & Security Smoke** | [ci-smoke-http.mjs](file:///F:/Projects/DIU%20Marketplace/scripts/ci-smoke-http.mjs) vs `next start` (`PGlite`) | Passed (`4` products, `2` shops, `401`/`403`/CSRF/upload-intent, admin MFA) |
 | **Automated Unit & Integration Suites** | `npm test` (host PGlite fallback; Docker daemon offline) | **`21 pass, 0 fail`** across `4` executed suites (`1` suite `Live Docker Staging External Services` **skipped** due to offline Docker daemon) |
-| **Playwright Chromium E2E** | Live `next start` backed by PGlite | **`4/4 passed`** (`20.0s`) |
-| **Live Docker Container Build / Staging Compose** | Host Docker Desktop daemon offline (`dockerDesktopLinuxEngine` absent) | **Not executed locally in this session**; CI path configured in [.github/workflows/ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml) (`a0a41a8` previously passed live Docker 26-test + 4-E2E before RC2 container refactoring) |
+| **Playwright Chromium E2E** | Live `next start` backed by PGlite | **`4/4 passed`** (`13.9s`) |
+| **GitHub Actions CI Container Verification** | Local Docker daemon offline; no remote GitHub repo configured | **Prepared in [.github/workflows/ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml), NOT yet executed** (requires authorized `git remote` + `git push` to trigger `quality-and-tests` and `postgres16-staging-integration`) |
 
 ---
 

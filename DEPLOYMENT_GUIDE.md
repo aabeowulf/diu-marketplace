@@ -60,8 +60,20 @@ docker compose -f docker-compose.staging.yml --profile clamav --profile app up -
 
 ## 4. GitHub Actions CI Pipeline (`.github/workflows/ci.yml`)
 
-- **`quality-and-tests`**: Runs `npm ci`, `npm audit --omit=dev --omit=optional`, `prisma validate` / `generate`, `typecheck`, `lint`, `npm test` (PGlite suite), `npm run build`, `npm run build:worker`, and verifies both `migrator` and hardened `runner` Docker builds + clean runtime dependency tree.
-- **`postgres16-staging-integration`**: Boots `postgres:16-alpine` and `redis:7-alpine` service containers, verifies two-pass `prisma migrate deploy` idempotency, and runs real PostgreSQL 16 integration suites with `USE_PGLITE=false`.
+Triggers: `push` (`main`, `develop`), `pull_request` (`main`, `develop`), and manual `workflow_dispatch`.
+
+- **`quality-and-tests`**: Runs `npm ci`, `npm audit --omit=dev --omit=optional`, `prisma validate` / `generate`, `typecheck`, `lint`, `npm test` (PGlite suite), `npm run build`, `npm run build:worker`, builds `migrator` & `runner`, and asserts inside `runner` that `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test`, `prisma/` migrations, and non-example `.env*` files are absent, user is non-root `nextjs`, `NODE_ENV=production`, `.prisma/client` & `dist-worker/workers/run-once.js` are present, and `npm audit --omit=dev --omit=optional` reports `0` vulnerabilities.
+- **`postgres16-staging-integration`**: Boots `postgres:16-alpine` and `redis:7-alpine`, builds `migrator` & `runner`, runs two-pass idempotent `migrator` `npx prisma migrate deploy`, runs PostgreSQL 16 integration suites (`postgres-staging.test.ts`, `workflows-api.test.ts`), seeds staging data, boots `runner` against PostgreSQL 16 + Redis 7, executes a live Prisma `SELECT` query + compiled `npm run worker:outbox` inside `runner`, runs [ci-smoke-http.mjs](file:///F:/Projects/DIU%20Marketplace/scripts/ci-smoke-http.mjs) + HTTPS non-loopback fail-closed MFA/cookie verification, runs Playwright Chromium E2E (`PLAYWRIGHT_SKIP_WEBSERVER=true`) against the running container, and scans container logs for leaked secrets/PII.
+
+### Triggering CI Remotely (Authorized Step)
+
+```bash
+git remote add origin <AUTHORIZED_GITHUB_REPO_URL>
+git push -u origin main
+git push origin v1.0.0-rc.1 v1.0.0-rc.2
+# Push to main triggers CI automatically, or run manually:
+gh workflow run ci.yml --ref main
+```
 
 ---
 

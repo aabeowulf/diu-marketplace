@@ -10,8 +10,9 @@
       "commit": "b930c26154873be21c41fb52cdfa890e98308b5e",
       "preservedUntouched": true
     },
-    "sourceCommit": "7b6c0ca96270360cc38807c6a334cbf48ff6e5d7",
-    "sourceCommitNote": "Immutable hardened runtime/CI/lockfile commit SHA preceding the v1.0.0-rc.2 release documentation commit and tag."
+    "sourceCommit": "70007e6f84643d7ae4540a6a1ec3d30803f1b986",
+    "rc2TagCommit": "adf10706b8f55579538eb2d52b633c18f5c79e2d",
+    "sourceCommitNote": "Hardened CI container verification, Dockerfile runner storage root, and smoke-check commit on main above preserved tags v1.0.0-rc.1 (b930c26) and v1.0.0-rc.2 (adf1070)."
   },
   "dependencies": {
     "canonicalPackageManager": "npm@11.19.1",
@@ -113,21 +114,36 @@
     "tableSummary": "53 authoritative D-16 tables (T01-T53) + 6 isolated provisional/auth adapter tables + _prisma_migrations (60 base tables)"
   },
   "verification": {
-    "localExecutedSessionRc2": {
+    "localExecutedSessionCiHandoff": {
       "npmCi": "PASS (clean 478 packages installed, npm ls clean without ELSPROBLEMS)",
       "npmAuditOmitDevOptional": "PASS (found 0 vulnerabilities)",
       "prodEnvGuard": "PASS fail-closed (npm run verify:prod-env exited 1 under non-prod env)",
+      "ciWorkflowYamlValidation": "PASS (triggers: push, pull_request, workflow_dispatch; jobs: quality-and-tests, postgres16-staging-integration)",
       "typecheck": "PASS (tsc --noEmit: 0 errors)",
       "lint": "PASS (eslint src prisma tests scripts: 0 errors, 0 warnings)",
       "automatedTestsPgliteFallback": "21 passed, 0 failed across 4 executed suites; 1 suite SKIPPED (Live Docker Staging External Services — Docker daemon offline)",
-      "nextBuild": "PASS (Next.js 16.5.0 webpack build compiled in 23.3s; 48/48 static pages + dynamic routes)",
+      "nextBuild": "PASS (Next.js 16.5.0 webpack build compiled in 12.7s; 48/48 static pages + dynamic routes)",
       "workerBuildAndRun": "PASS (tsc -p tsconfig.worker.json -> dist-worker/workers/run-once.js; node scripts/worker-run.mjs exited 0)",
-      "playwrightE2E": "PASS (4 passed, 0 failed in 20.0s against live next start on local PGlite)"
+      "localHttpSmokeCheck": "PASS (scripts/ci-smoke-http.mjs against next start PGlite: health, 4 products, 2 shops, 401/403/CSRF/upload-intent, loopback admin MFA)",
+      "playwrightE2E": "PASS (4 passed, 0 failed in 13.9s against live next start on local PGlite)"
     },
-    "notExecutedLocallyDockerOffline": [
-      "Live docker build --target runner / --target migrator (Docker Desktop named pipe dockerDesktopLinuxEngine unavailable in this host session)",
-      "Live Docker Compose startup against PostgreSQL 16 + Redis + SeaweedFS + Mailpit + ClamAV in this session (last live Docker 26-test + 4-E2E pass was on commit a0a41a8; automated runner container & PostgreSQL 16 checks remain configured in .github/workflows/ci.yml)"
-    ]
+    "notExecutedLocallyDockerAndCiPending": [
+      "Actual docker build --target migrator / --target runner execution (Docker Desktop daemon offline: dockerDesktopLinuxEngine named pipe unavailable)",
+      "Migrator container two-pass prisma migrate deploy idempotency against disposable PostgreSQL 16 container",
+      "Real PostgreSQL query & worker execution inside running Docker runner container",
+      "Docker-based Playwright E2E against running runner container + PostgreSQL 16 + Redis 7",
+      "GitHub Actions CI run execution (no local git remote configured; remote push requires authorization)"
+    ],
+    "ciRemoteTriggerPending": {
+      "githubActionsWorkflow": ".github/workflows/ci.yml",
+      "remoteConfigured": false,
+      "pushAuthorizationRequired": true,
+      "commandsToTrigger": [
+        "git remote add origin <AUTHORIZED_GITHUB_REPO_URL>",
+        "git push -u origin main && git push origin v1.0.0-rc.1 v1.0.0-rc.2",
+        "gh workflow run ci.yml --ref main (optional manual trigger; push to main triggers automatically)"
+      ]
+    }
   },
   "knownLimitations": [
     "DIU OIDC/SSO (DIU_OIDC_ENABLED) adapter is implemented with PKCE S256 and fail-closed checks, but live university OIDC issuer endpoints and student claims are unprovisioned.",

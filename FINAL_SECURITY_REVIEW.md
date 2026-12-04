@@ -2,10 +2,11 @@
 
 ## 1. Executive Summary
 
-Independent code, dependency, container-packaging, and runtime security review updated for Release Candidate `v1.0.0-rc.2` (hardened code/container commit `7b6c0ca96270360cc38807c6a334cbf48ff6e5d7`; prior tag `v1.0.0-rc.1` preserved at `b930c26154873be21c41fb52cdfa890e98308b5e`).
+Independent code, dependency, container-packaging, and runtime security review updated on `main` (`70007e6f84643d7ae4540a6a1ec3d30803f1b986`; preserved tags `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e` and `v1.0.0-rc.2` at `adf10706b8f55579538eb2d52b633c18f5c79e2d`).
 
 - **Critical / Moderate / Low Dependencies**: `0 critical`, `0 moderate`, `0 low`.
-- **Production Runtime Image (`Dockerfile` `runner` / `npm ci --omit=dev --omit=optional`)**: **`found 0 vulnerabilities`** (`90` installed packages; `.prisma/client` preserved; `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test` excluded).
+- **Production Runtime Image (`Dockerfile` `runner` / `npm ci --omit=dev --omit=optional`)**: **`found 0 vulnerabilities`** (`90` installed packages; `.prisma/client` preserved; `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test` excluded; `MEDIA_STORAGE_ROOT=/var/app/private-media-quarantine` configured for non-root `USER nextjs` writable storage).
+- **CI Container Verification Status**: [.github/workflows/ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml) now automates both `migrator` & `runner` image builds, filesystem/non-root/zero-`.env`/dependency checks, two-pass `migrator` idempotency, real Prisma DB queries inside `runner`, compiled outbox worker execution, live HTTP & HTTPS non-loopback fail-closed MFA/cookie checks, Playwright E2E, and container log secret-leak scanning. Because local Docker is offline and no remote repository is attached, actual GitHub Actions execution awaits authorized remote push.
 - **Resolved Production Advisory (`zod` `HIGH`)**: `GHSA-mrhx-c7xc-m3w5` (`zod <4.6.6` CWE-770) resolved via `zod@4.6.7` + `128 KB` JSON body cap (`413 PAYLOAD_TOO_LARGE`) in [envelope.ts](file:///F:/Projects/DIU%20Marketplace/src/lib/envelope.ts).
 
 ---
