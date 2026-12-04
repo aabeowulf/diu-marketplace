@@ -1,12 +1,12 @@
-# DIU Marketplace — Final Release Candidate Security Review (`v1.0.0-rc.2`)
+# DIU Marketplace — Final Release Candidate Security Review (`v1.0.0-rc.3`)
 
 ## 1. Executive Summary
 
-Independent code, dependency, container-packaging, and runtime security review updated on `main` (`70007e6f84643d7ae4540a6a1ec3d30803f1b986`; preserved tags `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e` and `v1.0.0-rc.2` at `adf10706b8f55579538eb2d52b633c18f5c79e2d`).
+Independent code, dependency, container-packaging, and live CI container security review finalized for Release Candidate **`v1.0.0-rc.3`** (verified CI commit **`e0e080f`** / `e0e080f22991af2336e0595e07704e49b9f8f678`, GitHub Actions Run [`47302804500`](https://github.com/aabeowulf/diu-marketplace/actions/runs/47302804500); prior tags `v1.0.0-rc.1` at `b930c26154873be21c41fb52cdfa890e98308b5e` and `v1.0.0-rc.2` at `adf10706b8f55579538eb2d52b633c18f5c79e2d` preserved untouched).
 
 - **Critical / Moderate / Low Dependencies**: `0 critical`, `0 moderate`, `0 low`.
-- **Production Runtime Image (`Dockerfile` `runner` / `npm ci --omit=dev --omit=optional`)**: **`found 0 vulnerabilities`** (`90` installed packages; `.prisma/client` preserved; `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test` excluded; `MEDIA_STORAGE_ROOT=/var/app/private-media-quarantine` configured for non-root `USER nextjs` writable storage).
-- **CI Container Verification Status**: [.github/workflows/ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml) now automates both `migrator` & `runner` image builds, filesystem/non-root/zero-`.env`/dependency checks, two-pass `migrator` idempotency, real Prisma DB queries inside `runner`, compiled outbox worker execution, live HTTP & HTTPS non-loopback fail-closed MFA/cookie checks, Playwright E2E, and container log secret-leak scanning. Because local Docker is offline and no remote repository is attached, actual GitHub Actions execution awaits authorized remote push.
+- **Production Runtime Image (`Dockerfile` `runner` / `npm ci --omit=dev --omit=optional`)**: **`found 0 vulnerabilities`** verified inside the built `diu-marketplace:ci-runner` container during CI Run `47302804500` (`.prisma/client` preserved; `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test`, `prisma/` migrations, and non-example `.env*` files verified absent; non-root `nextjs` user enforced; `MEDIA_STORAGE_ROOT=/var/app/private-media-quarantine`).
+- **Live CI Container Verification (Run `47302804500`)**: Both `G1/G2` (`144938276109`) and `G3` (`144938276544`) passed end-to-end: `migrator` two-pass idempotency on PostgreSQL 16.16, `RUNNER_DB_QUERY` + compiled outbox worker inside `diu-ci-runner`, `ci-smoke-http.mjs`, non-loopback `https://marketplace.diu.edu.bd` fail-closed MFA (`403`) + `__Host-diu-session; Secure` check (`HTTPS_FAIL_CLOSED_AND_COOKIE_CHECK=PASS`), `4/4` Playwright E2E (`4.9s`), and zero secret/PII leaks in `docker logs`.
 - **Resolved Production Advisory (`zod` `HIGH`)**: `GHSA-mrhx-c7xc-m3w5` (`zod <4.6.6` CWE-770) resolved via `zod@4.6.7` + `128 KB` JSON body cap (`413 PAYLOAD_TOO_LARGE`) in [envelope.ts](file:///F:/Projects/DIU%20Marketplace/src/lib/envelope.ts).
 
 ---
@@ -22,7 +22,7 @@ Independent code, dependency, container-packaging, and runtime security review u
 3. **Elimination of `devOptional` Dependencies from Production Runtime Image ([Dockerfile](file:///F:/Projects/DIU%20Marketplace/Dockerfile))**:
    - Previously, `Dockerfile` copied all `/app/node_modules` from `builder` into `runner`.
    - In `v1.0.0-rc.2`, `prod-deps` runs `npm ci --omit=dev --omit=optional --ignore-scripts` and copies ONLY `node_modules/.prisma` generated during `builder`. Database migrations run separately via the **`migrator`** target (`npx prisma migrate deploy`), and the outbox worker runs compiled `dist-worker/workers/run-once.js` cleanly via `node scripts/worker-run.mjs` without `tsx`.
-   - Verified empirically in an isolated staging install (`90` packages, `npm audit --omit=dev --omit=optional` -> `0 vulnerabilities`, `PrismaClient` exported cleanly, and all CLI/dev packages verified absent). Live `docker build` awaits a running Docker daemon / GitHub Actions CI run ([.github/workflows/ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml)).
+   - Verified empirically both locally and in GitHub Actions Run `47302804500` (`diu-marketplace:ci-runner` passes `npm audit --omit=dev --omit=optional` -> `0 vulnerabilities`, executes real `RUNNER_DB_QUERY` on PostgreSQL 16.16, and executes compiled `worker:outbox` without `tsx`).
 
 ---
 

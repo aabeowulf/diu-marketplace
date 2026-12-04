@@ -1,40 +1,38 @@
-# DIU Marketplace — Release Candidate `v1.0.0-rc.2`
+# DIU Marketplace — Release Candidate `v1.0.0-rc.3`
 
-**Candidate Version**: `v1.0.0-rc.2`  
+**Candidate Version**: `v1.0.0-rc.3`  
 **Release Date**: `2026-12-04`  
-**Workspace**: `F:/Projects/DIU Marketplace`  
-**Git Branch / Tags**: `main` -> latest CI/container-verification commit `70007e6f84643d7ae4540a6a1ec3d30803f1b986`; prior annotated tags **`v1.0.0-rc.1`** (`b930c26154873be21c41fb52cdfa890e98308b5e`) and **`v1.0.0-rc.2`** (`adf10706b8f55579538eb2d52b633c18f5c79e2d`) preserved untouched locally (not pushed remotely)  
-**Canonical Package Manager & Lockfile**: `npm@11.19.1` (`package-lock.json` SHA-256: `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`; conflicting `pnpm-lock.yaml` & `pnpm-workspace.yaml` removed)
+**Git Branch / Tags**: `main` -> annotated tag **`v1.0.0-rc.3`** (verified CI commit **`e0e080f`** / `e0e080f22991af2336e0595e07704e49b9f8f678` + RC3 release doc commit; prior tags **`v1.0.0-rc.1`** at `b930c26154873be21c41fb52cdfa890e98308b5e` and **`v1.0.0-rc.2`** at `adf10706b8f55579538eb2d52b633c18f5c79e2d` preserved untouched)  
+**GitHub Actions Run ID**: [`47302804500`](https://github.com/aabeowulf/diu-marketplace/actions/runs/47302804500) (**G1/G2** & **G3** both `success`)  
+**Canonical Package Manager & Lockfile**: `npm@11.19.1` (`package-lock.json` SHA-256: `BE09068492FA0F4A648137BDFB29A933B10721B76E42EBF08545FA3894E62720`)
 
 ---
 
-## 1. Runtime Hardening Summary (`v1.0.0-rc.1` -> `v1.0.0-rc.2`)
+## 1. Release Status Summary
 
-1. **Production Container Dependency Isolation ([Dockerfile](file:///F:/Projects/DIU%20Marketplace/Dockerfile))**:
-   - Separated schema migrations into a dedicated **`migrator`** target (`FROM deps AS migrator`) containing `prisma/`, generated `.prisma/client`, and `prisma` CLI (`npx prisma migrate deploy`).
-   - Added a clean **`prod-deps`** stage running `npm ci --omit=dev --omit=optional --ignore-scripts` (`90` packages, **`0` vulnerabilities**) and copying only the build-generated `node_modules/.prisma` runtime client from `builder`.
-   - Final **`runner`** stage excludes `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, and `@playwright/test`, and adds [.dockerignore](file:///F:/Projects/DIU%20Marketplace/.dockerignore) to keep secrets, build outputs, docs, and local storage out of container contexts.
-2. **Zero-`tsx` Compiled Outbox Worker ([tsconfig.worker.json](file:///F:/Projects/DIU%20Marketplace/tsconfig.worker.json), [worker-run.mjs](file:///F:/Projects/DIU%20Marketplace/scripts/worker-run.mjs))**:
-   - Compiled `src/workers/run-once.ts` cleanly via `npm run build:worker` into `dist-worker/workers/run-once.js` so `npm run worker:outbox` runs natively in Node 22 inside `runner` containers with zero `tsx` devDependencies.
-3. **Single Canonical Lockfile & CI Verification ([package.json](file:///F:/Projects/DIU%20Marketplace/package.json), [ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml))**:
-   - Declared `"packageManager": "npm@11.19.1"`, removed conflicting `pnpm-lock.yaml` and `pnpm-workspace.yaml`, re-installed cleanly via `npm ci`, and updated CI to verify `npm audit --omit=dev --omit=optional`, `npm run build:worker`, `migrator`/`runner` Docker builds, and runtime container package absence.
-
----
-
-## 2. Verification Evidence (`v1.0.0-rc.2`)
-
-| Gate | Environment | Observed Result |
+| Category | Status | Scope / Basis |
 | :--- | :--- | :--- |
-| **Clean Lockfile Install** | Host `npm ci --ignore-scripts` | `added 478 packages` cleanly; `npm ls` tree clean with zero `ELSPROBLEMS` |
-| **Isolated Runtime Dependency Tree** | Simulated `prod-deps` (`npm ci --omit=dev --omit=optional --ignore-scripts` + copied `.prisma/client`) | **`90` packages**, **`found 0 vulnerabilities`**, `PrismaClient` verified functional; `prisma`, `@prisma/config`, `deepmerge-ts`, `effect`, `tsx`, `typescript`, `eslint`, `@playwright/test` confirmed absent |
-| **Migrator/Dev Audit** | `npm audit` | `0 critical, 0 moderate, 0 low, 4 high` (`prisma@6.19.3` `devOptional` CLI tree; documented exceptions) |
-| **Prod Env Guard** | `npm run verify:prod-env` | Fail-closed exit `1` rejecting non-prod `NODE_ENV`, HTTP `APP_URL`, missing secrets, staging backends |
-| **Static Analysis** | TypeScript 5.8.3 + ESLint 9.26.0 | `npm run typecheck` (`0` errors); `npm run lint` (`0` errors, `0` warnings) |
-| **Production Build & Compiled Worker** | `Next.js 16.5.0` webpack + `tsc -p tsconfig.worker.json` | Next build passed (`12.7s`, `48/48` static pages); `worker:outbox` ran compiled JS cleanly (`exit 0`) |
-| **Live HTTP API & Security Smoke** | [ci-smoke-http.mjs](file:///F:/Projects/DIU%20Marketplace/scripts/ci-smoke-http.mjs) vs `next start` (`PGlite`) | Passed (`4` products, `2` shops, `401`/`403`/CSRF/upload-intent, admin MFA) |
-| **Automated Unit & Integration Suites** | `npm test` (host PGlite fallback; Docker daemon offline) | **`21 pass, 0 fail`** across `4` executed suites (`1` suite `Live Docker Staging External Services` **skipped** due to offline Docker daemon) |
-| **Playwright Chromium E2E** | Live `next start` backed by PGlite | **`4/4 passed`** (`13.9s`) |
-| **GitHub Actions CI Container Verification** | Local Docker daemon offline; no remote GitHub repo configured | **Prepared in [.github/workflows/ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml), NOT yet executed** (requires authorized `git remote` + `git push` to trigger `quality-and-tests` and `postgres16-staging-integration`) |
+| **Container CI Verified** | **VERIFIED** | GitHub Actions Run `47302804500` on commit `e0e080f` passed both `G1/G2` (`144938276109`) and `G3` (`144938276544`) end-to-end. |
+| **Local Staging Verified** | **VERIFIED** | Full 5-container local Docker stack (`PostgreSQL 16.16`, `Redis 7`, `SeaweedFS S3`, `Mailpit`, `ClamAV`) verified `26/26` + `4/4` E2E on `a0a41a8`; host PGlite + compiled worker + `npm run verify:prod-env` verified cleanly on RC2/RC3. |
+| **Production Infrastructure** | **PENDING** | Managed PostgreSQL 16+ (`sslmode=require`), Managed Redis 7+, private S3/R2 buckets, production ClamAV, and authenticated SMTP relay not provisioned. |
+| **Institutional Approvals** | **PENDING** | DIU IT/OIDC client registration, Security Administrator TOTP + migrator exception sign-off, and Legal/Governance ratification pending. |
+| **Public Production Deployment** | **NOT AUTHORIZED (`HOLD`)** | Do **not** expose publicly until all external infrastructure, credential, and governance gates in [PRODUCTION_HANDOFF_CHECKLIST.md](file:///F:/Projects/DIU%20Marketplace/PRODUCTION_HANDOFF_CHECKLIST.md) are signed off. |
+
+---
+
+## 2. Verified GitHub Actions CI Evidence (Run `47302804500` / Commit `e0e080f`)
+
+| Gate / Step | Verified Output |
+| :--- | :--- |
+| **G1/G2 — Static, PGlite Tests, Builds & Image Audit** (`144938276109`) | Passed (`npm ci`, `npm audit --omit=dev --omit=optional` -> `found 0 vulnerabilities` on host & inside `runner`, `prisma validate`/`generate`, `typecheck`, `lint`, `npm test`, `npm run build`, `npm run build:worker`, `migrator` & `runner` image builds + security audit) |
+| **Container Security Audit (`runner`)** | Non-root user `nextjs`, `NODE_ENV=production`, zero `.env*` leaks, `.prisma/client` + `.next/BUILD_ID` + `dist-worker/workers/run-once.js` + `public/` present, `prisma`/`@prisma/config`/`deepmerge-ts`/`effect`/`tsx`/`typescript`/`eslint`/`@playwright/test`/`prisma/` migrations absent |
+| **Migrator Idempotency (`postgres:16-alpine`)** | Pass 1 applied `0001_initial_d16_schema` & `0002_d16_constraints_and_partial_indexes`; Pass 2 returned `No pending migrations to apply.` |
+| **PostgreSQL 16.16 & Redis 7 Integration Suites** | Passed (`USE_PGLITE=false`, `RATE_LIMIT_BACKEND=redis`, `postgres-staging.test.ts` + `workflows-api.test.ts`) |
+| **Real Prisma DB Query Inside `diu-ci-runner`** | `RUNNER_DB_QUERY=[{"pg_version":"16.16","account_count":8}]` |
+| **Compiled Outbox Worker Inside `diu-ci-runner`** | `{"worker":"diu-marketplace-worker","outbox":{"processed":0,"succeeded":0,"failed":0},"aggregatedAnalyticsRows":0,"pausedGraduationShops":0,...}` (pure Node execution of `dist-worker/workers/run-once.js`, zero `tsx`) |
+| **Live HTTP Smoke & Non-Loopback HTTPS MFA/Cookie Guard** | `{"smokeCheck":"PASS","baseUrl":"http://127.0.0.1:3000","database":"postgresql","rateLimitBackend":"redis","productsCount":4,"shopsCount":2,"adminMfaMode":"loopback_pass"}` and `HTTPS_FAIL_CLOSED_AND_COOKIE_CHECK=PASS` (`403` on dev MFA stub + `__Host-diu-session; Secure`) |
+| **Docker-Based Playwright Chromium E2E** | **`4 passed (4.9s)`** against live `diu-ci-runner` backed by PostgreSQL 16.16 + Redis 7 (zero 404s, zero console errors) |
+| **Container Log Leak Audit** | Passed (zero leaked secrets, tokens, `passwordHash`, or `rawStudentId`) |
 
 ---
 
