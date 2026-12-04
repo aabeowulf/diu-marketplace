@@ -152,11 +152,16 @@ jobs:
         env:
           USE_PGLITE: "false"
           DATABASE_URL: postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public
-        run: npm run db:seed
+          MEDIA_STORAGE_ROOT: ${{ github.workspace }}/storage/media
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/storage/media"
+          npm run db:seed
+          sudo chown -R 1001:1001 "$GITHUB_WORKSPACE/storage/media"
 
       - name: Start Production Runner Container Against PostgreSQL 16 & Redis 7
         run: |
           docker run -d --name diu-ci-runner --network host \
+            -v "$GITHUB_WORKSPACE/storage/media:/var/app/private-media-quarantine" \
             -e NODE_ENV=production \
             -e USE_PGLITE=false \
             -e DATABASE_URL="postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public" \
@@ -203,6 +208,7 @@ jobs:
       - name: Verify Non-Loopback Production APP_URL Rejects Dev MFA Stub & Enforces Secure Cookies
         run: |
           docker run -d --name diu-ci-runner-produrl --network host \
+            -v "$GITHUB_WORKSPACE/storage/media:/var/app/private-media-quarantine:ro" \
             -e NODE_ENV=production \
             -e USE_PGLITE=false \
             -e DATABASE_URL="postgresql://diu_staging:diu_staging_password@127.0.0.1:5432/diu_marketplace_staging?schema=public" \
