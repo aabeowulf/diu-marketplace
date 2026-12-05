@@ -4,6 +4,7 @@ import { getConfig } from '../../lib/env';
 import { ApiException } from '../../lib/errors';
 import { appendAuditEvent } from '../../lib/auth/session';
 import { enqueueOutboxEvent } from '../outbox/worker';
+import { activeEligibilityWhere } from './lifecycle';
 
 /**
  * GAP-02 & WF-06 / WF-07:
@@ -21,6 +22,7 @@ export async function initiateShopOwnershipTransfer(opts: {
   targetAccountId?: string;
   targetMembershipId?: string;
   note?: string;
+  onBeforeCommit?: (tx: Prisma.TransactionClient, transferId: string) => Promise<void>;
 }) {
   const db = getDb();
   const cfg = getConfig();
@@ -63,12 +65,11 @@ export async function initiateShopOwnershipTransfer(opts: {
     });
   }
 
-  // Verify target is currently eligible and does not already own a shop (DATA-005)
+  // Verify target is currently eligible (including validUntil) and does not already own a shop (DATA-005)
   const targetEligibility = await db.eligibilityCase.findFirst({
     where: {
       accountId: resolvedTargetAccountId,
-      isCurrent: true,
-      caseStatus: 'ELIGIBLE',
+      ...activeEligibilityWhere(),
     },
   });
   if (!targetEligibility) {
@@ -79,37 +80,54 @@ export async function initiateShopOwnershipTransfer(opts: {
     });
   }
 
-  const existingOwned = await db.shopMembership.findFirst({
-    where: {
-      accountId: resolvedTargetAccountId,
-      shopRole: 'OWNER',
-      membershipStatus: 'ACTIVE',
-    },
-  });
-  if (existingOwned) {
-    throw new ApiException({
-      status: 409,
-      code: 'SHOP_ALREADY_OWNED',
-      message: 'Target account already owns another shop.',
-    });
-  }
-
-  const existingPending = await db.shopOwnershipTransfer.findFirst({
-    where: { shopId: opts.shopId, transferStatus: 'PENDING' },
-  });
-  if (existingPending) {
-    throw new ApiException({
-      status: 409,
-      code: 'CONFLICT',
-      message: 'A pending ownership transfer already exists for this shop.',
-    });
-  }
-
   const expiresAt = new Date(
     Date.now() + cfg.ownershipTransferExpiryHours * 60 * 60 * 1000
   );
 
   return db.$transaction(async (tx) => {
+    const lockedShopRows = await tx.$queryRaw<Array<{ id: string; shop_status: string }>>`
+      SELECT id, shop_status::text AS shop_status FROM shop WHERE id = ${opts.shopId}::uuid FOR UPDATE
+    `;
+    const lockedShop = lockedShopRows[0];
+    if (!lockedShop) {
+      throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Shop not found.' });
+    }
+    if (
+      ['SUSPENDED', 'DELETION_PENDING', 'PERMANENTLY_DELETED'].includes(lockedShop.shop_status)
+    ) {
+      throw new ApiException({
+        status: lockedShop.shop_status === 'PERMANENTLY_DELETED' ? 410 : 409,
+        code: lockedShop.shop_status === 'PERMANENTLY_DELETED' ? 'GONE' : 'SHOP_NOT_ACTIVE',
+        message: `Ownership transfer is not permitted while shop is ${lockedShop.shop_status}.`,
+      });
+    }
+
+    const existingOwned = await tx.shopMembership.findFirst({
+      where: {
+        accountId: resolvedTargetAccountId,
+        shopRole: 'OWNER',
+        membershipStatus: 'ACTIVE',
+      },
+    });
+    if (existingOwned) {
+      throw new ApiException({
+        status: 409,
+        code: 'SHOP_ALREADY_OWNED',
+        message: 'Target account already owns another shop.',
+      });
+    }
+
+    const existingPending = await tx.shopOwnershipTransfer.findFirst({
+      where: { shopId: opts.shopId, transferStatus: 'PENDING' },
+    });
+    if (existingPending) {
+      throw new ApiException({
+        status: 409,
+        code: 'CONFLICT',
+        message: 'A pending ownership transfer already exists for this shop.',
+      });
+    }
+
     const transfer = await tx.shopOwnershipTransfer.create({
       data: {
         shopId: opts.shopId,
@@ -121,6 +139,9 @@ export async function initiateShopOwnershipTransfer(opts: {
         expiresAt,
       },
     });
+    if (opts.onBeforeCommit) {
+      await opts.onBeforeCommit(tx, transfer.id);
+    }
     await appendAuditEvent(tx, {
       actorType: 'ACCOUNT',
       actorAccountId: opts.initiatorAccountId,
@@ -156,8 +177,26 @@ export async function acceptShopOwnershipTransfer(opts: {
   formerOwnerRole?: 'MANAGER' | 'EDITOR' | 'REMOVED';
 }) {
   const db = getDb();
+  const cfg = getConfig();
 
   return db.$transaction(async (tx) => {
+    const lockedShopRows = await tx.$queryRaw<Array<{ id: string; shop_status: string }>>`
+      SELECT id, shop_status::text AS shop_status FROM shop WHERE id = ${opts.shopId}::uuid FOR UPDATE
+    `;
+    const lockedShop = lockedShopRows[0];
+    if (!lockedShop) {
+      throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Shop not found.' });
+    }
+    if (
+      ['SUSPENDED', 'DELETION_PENDING', 'PERMANENTLY_DELETED'].includes(lockedShop.shop_status)
+    ) {
+      throw new ApiException({
+        status: lockedShop.shop_status === 'PERMANENTLY_DELETED' ? 410 : 409,
+        code: lockedShop.shop_status === 'PERMANENTLY_DELETED' ? 'GONE' : 'SHOP_NOT_ACTIVE',
+        message: `Ownership transfer cannot complete while shop is ${lockedShop.shop_status}.`,
+      });
+    }
+
     const transfer = await tx.shopOwnershipTransfer.findFirst({
       where: { id: opts.transferId, shopId: opts.shopId },
     });
@@ -178,9 +217,9 @@ export async function acceptShopOwnershipTransfer(opts: {
       throw new ApiException({ status: 410, code: 'GONE', message: 'Ownership transfer window has expired.' });
     }
 
-    // Re-check target eligibility & one-owned-shop invariant at commit time (WF-06)
+    // Re-check target eligibility (including validUntil) & one-owned-shop invariant at commit time (WF-06)
     const eligible = await tx.eligibilityCase.findFirst({
-      where: { accountId: opts.acceptingAccountId, isCurrent: true, caseStatus: 'ELIGIBLE' },
+      where: { accountId: opts.acceptingAccountId, ...activeEligibilityWhere() },
     });
     if (!eligible) {
       throw new ApiException({ status: 403, code: 'ELIGIBILITY_REQUIRED', message: 'Recipient eligibility is no longer valid.' });
@@ -207,6 +246,22 @@ export async function acceptShopOwnershipTransfer(opts: {
 
     const now = new Date();
     const postRole = opts.formerOwnerRole ?? 'MANAGER';
+    const existingTargetMembership = await tx.shopMembership.findFirst({
+      where: { shopId: opts.shopId, accountId: opts.acceptingAccountId, membershipStatus: 'ACTIVE' },
+    });
+
+    if (!existingTargetMembership && (postRole === 'MANAGER' || postRole === 'EDITOR')) {
+      const activeCount = await tx.shopMembership.count({
+        where: { shopId: opts.shopId, membershipStatus: 'ACTIVE' },
+      });
+      if (activeCount >= cfg.shopTeamMaxMembers) {
+        throw new ApiException({
+          status: 409,
+          code: 'TEAM_CAP_REACHED',
+          message: 'Shop team member cap reached; demote formerOwnerRole to REMOVED or free a slot.',
+        });
+      }
+    }
 
     // 1. End previous Owner slot atomically (respects partial unique index DATA-004 / DATA-005)
     await tx.shopMembership.update({
@@ -226,9 +281,6 @@ export async function acceptShopOwnershipTransfer(opts: {
     }
 
     // 2. Promote target account (end any prior non-owner active membership first per DATA-006)
-    const existingTargetMembership = await tx.shopMembership.findFirst({
-      where: { shopId: opts.shopId, accountId: opts.acceptingAccountId, membershipStatus: 'ACTIVE' },
-    });
     if (existingTargetMembership) {
       await tx.shopMembership.update({
         where: { id: existingTargetMembership.id },
@@ -316,11 +368,12 @@ export async function processExpiredGraduationTransitions(
       transitionStatus: 'OPEN',
       graceDeadlineAt: { lte: now },
     },
+    take: 200,
   });
 
   let pausedCount = 0;
   for (const tr of expired) {
-    await db.shop.updateMany({
+    const updated = await db.shop.updateMany({
       where: { id: tr.shopId, shopStatus: 'PUBLISHED' },
       data: { shopStatus: 'PAUSED', pausedAt: now, rowVersion: { increment: 1 } },
     });
@@ -332,15 +385,17 @@ export async function processExpiredGraduationTransitions(
         resolutionReason: 'GRACE_DEADLINE_EXPIRED',
       },
     });
-    await db.shopLifecycleEvent.create({
-      data: {
-        shopId: tr.shopId,
-        fromStatus: 'PUBLISHED',
-        toStatus: 'PAUSED',
-        reasonCode: 'GRADUATION_GRACE_EXPIRED',
-      },
-    });
-    pausedCount++;
+    if (updated.count > 0) {
+      await db.shopLifecycleEvent.create({
+        data: {
+          shopId: tr.shopId,
+          fromStatus: 'PUBLISHED',
+          toStatus: 'PAUSED',
+          reasonCode: 'GRADUATION_GRACE_EXPIRED',
+        },
+      });
+      pausedCount++;
+    }
   }
   return pausedCount;
 }

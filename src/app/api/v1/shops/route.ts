@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { ensurePgliteMigrated, getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { buildPageResult, parsePaginationParams } from '@/lib/pagination';
 import { toPublicShopSummary, toShopManagementDto } from '@/domain/catalogue/projections';
 import { requireEligible, appendAuditEvent } from '@/lib/auth/session';
@@ -11,23 +11,7 @@ import { CreateShopRequestSchema } from '@/lib/validation/schemas';
 import { ApiException } from '@/lib/errors';
 import { makeEtag } from '@/lib/crypto';
 import { enqueueOutboxEvent } from '@/domain/outbox/worker';
-
-const RESERVED_SLUGS = new Set([
-  'admin',
-  'api',
-  'auth',
-  'me',
-  'shops',
-  'products',
-  'categories',
-  'tags',
-  'about',
-  'dashboard',
-  'settings',
-  'media',
-  'reports',
-  'health',
-]);
+import { RESERVED_SHOP_SLUGS } from '@/domain/shop/lifecycle';
 
 /**
  * GET /api/v1/shops — Public shop discovery (Domain A)
@@ -36,7 +20,7 @@ const RESERVED_SLUGS = new Set([
 export async function GET(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
-    checkRateLimit(req, 'public');
+    await checkRateLimitDistributed(req, 'public');
     await ensurePgliteMigrated();
     const db = getDb();
 
@@ -81,14 +65,15 @@ export async function GET(req: NextRequest) {
         profile: true,
         primaryCategory: true,
         slugHistory: { where: { isCurrent: true } },
-        contactMethods: { where: { isPublic: true, validationStatus: 'VALID' } },
         publicLocation: true,
         _count: { select: { products: { where: { productStatus: 'PUBLISHED' } } } },
       },
       orderBy:
         sort === 'name_asc'
           ? { profile: { displayName: 'asc' } }
-          : { publishedAt: 'desc' },
+          : sort === 'popular'
+            ? [{ products: { _count: 'desc' } }, { publishedAt: 'desc' }]
+            : { publishedAt: 'desc' },
       skip: offset,
       take: limit + 1,
     });
@@ -147,7 +132,7 @@ export async function POST(req: NextRequest) {
     }
 
     const normalizedSlug = body.slug.trim().toLowerCase();
-    if (RESERVED_SLUGS.has(normalizedSlug)) {
+    if (RESERVED_SHOP_SLUGS.has(normalizedSlug)) {
       throw new ApiException({
         status: 422,
         code: 'INVALID_SLUG',

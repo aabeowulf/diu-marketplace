@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { getDb } from '../../lib/db';
 import { getConfig } from '../../lib/env';
 import { sha256Hex } from '../../lib/crypto';
@@ -101,24 +99,10 @@ function containsMaliciousPayloadSignature(buf: Buffer): boolean {
   if (text.includes('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')) {
     return true;
   }
-  if (/<script|<svg|<?php/i.test(text)) {
+  if (/<script|<svg|<\?(?:php|=)/i.test(text)) {
     return true;
   }
   return false;
-}
-
-export function resolveSafeStoragePath(relativeKey: string): string {
-  const root = path.resolve(process.cwd(), getConfig().mediaStorageRoot);
-  fs.mkdirSync(root, { recursive: true });
-  const resolved = path.resolve(root, relativeKey);
-  if (!resolved.startsWith(root + path.sep)) {
-    throw new ApiException({
-      status: 400,
-      code: 'BAD_REQUEST',
-      message: 'Invalid storage path reference.',
-    });
-  }
-  return resolved;
 }
 
 export async function runMediaSafetyPipeline(opts: {
@@ -144,9 +128,42 @@ export async function runMediaSafetyPipeline(opts: {
   if (asset.assetStatus === 'READY') {
     return asset;
   }
+  if (asset.assetStatus === 'DELETED' || asset.assetStatus === 'REJECTED') {
+    throw new ApiException({
+      status: 409,
+      code: 'CONFLICT',
+      message: 'Media asset is no longer eligible for processing.',
+    });
+  }
+
+  const claimed = await db.mediaAsset.updateMany({
+    where: {
+      id: asset.id,
+      assetStatus: { in: ['QUARANTINED', 'UPLOADED', 'SCANNING'] },
+    },
+    data: { assetStatus: 'PROCESSING' },
+  });
+  if (claimed.count === 0) {
+    const latest = await db.mediaAsset.findUnique({
+      where: { id: opts.mediaId },
+      include: { derivatives: true },
+    });
+    if (latest?.assetStatus === 'READY') {
+      return latest;
+    }
+    throw new ApiException({
+      status: 409,
+      code: 'CONFLICT',
+      message: 'Media asset is currently being processed.',
+    });
+  }
 
   const fileBytes = await getPrivateObject('quarantine', asset.bucketKey);
   if (!fileBytes) {
+    await db.mediaAsset.update({
+      where: { id: asset.id },
+      data: { assetStatus: 'QUARANTINED' },
+    });
     throw new ApiException({
       status: 409,
       code: 'CONFLICT',
@@ -166,20 +183,26 @@ export async function runMediaSafetyPipeline(opts: {
     });
   }
 
-  // Stage 1: Format / Magic byte validation
+  // Stage 1: Format / Magic byte validation + declared MIME match
   const detected = detectImageSignature(fileBytes);
-  if (!detected.mime) {
+  if (!detected.mime || (asset.declaredMimeType && detected.mime !== asset.declaredMimeType)) {
     await db.$transaction(async (tx) => {
       await tx.mediaAsset.update({
         where: { id: asset.id },
-        data: { assetStatus: 'REJECTED', scanResult: 'ERROR', fileSizeBytes: BigInt(fileBytes.length), sha256Checksum: actualHash },
+        data: {
+          assetStatus: 'REJECTED',
+          scanResult: 'ERROR',
+          detectedMimeType: detected.mime,
+          fileSizeBytes: BigInt(fileBytes.length),
+          sha256Checksum: actualHash,
+        },
       });
       await tx.mediaProcessingJob.create({
         data: {
           mediaAssetId: asset.id,
           pipelineStage: 'VALIDATE',
           processingStatus: 'REJECTED',
-          failureCode: 'INVALID_MAGIC_SIGNATURE',
+          failureCode: !detected.mime ? 'INVALID_MAGIC_SIGNATURE' : 'MIME_MISMATCH',
           startedAt: new Date(),
           completedAt: new Date(),
         },
@@ -188,7 +211,9 @@ export async function runMediaSafetyPipeline(opts: {
     throw new ApiException({
       status: 422,
       code: 'MEDIA_REJECTED',
-      message: 'Uploaded file failed magic-byte image validation.',
+      message: !detected.mime
+        ? 'Uploaded file failed magic-byte image validation.'
+        : 'Uploaded file signature does not match declared Content-Type.',
     });
   }
 
@@ -302,7 +327,38 @@ export async function runMediaSafetyPipeline(opts: {
   }
 
   // Stage 3: Strip EXIF/ancillary metadata & produce approved private derivative objects
-  const sanitized = processAndStripImageMetadata(fileBytes, detected.mime);
+  let sanitized;
+  try {
+    sanitized = processAndStripImageMetadata(fileBytes, detected.mime);
+  } catch {
+    await db.$transaction(async (tx) => {
+      await tx.mediaAsset.update({
+        where: { id: asset.id },
+        data: {
+          assetStatus: 'REJECTED',
+          scanResult: 'ERROR',
+          detectedMimeType: detected.mime,
+          fileSizeBytes: BigInt(fileBytes.length),
+          sha256Checksum: actualHash,
+        },
+      });
+      await tx.mediaProcessingJob.create({
+        data: {
+          mediaAssetId: asset.id,
+          pipelineStage: 'REENCODE',
+          processingStatus: 'REJECTED',
+          failureCode: 'CORRUPTED_IMAGE_CONTAINER',
+          startedAt: new Date(),
+          completedAt: new Date(),
+        },
+      });
+    });
+    throw new ApiException({
+      status: 422,
+      code: 'MEDIA_REJECTED',
+      message: 'Uploaded image container could not be safely sanitized.',
+    });
+  }
   const ext = detected.mime === 'image/png' ? 'png' : detected.mime === 'image/webp' ? 'webp' : 'jpg';
   const shopDir = asset.shopId ?? 'general';
   const cardKey = `approved/${shopDir}/${asset.id}_card.${ext}`;

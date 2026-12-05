@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { ensurePgliteMigrated, getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { validateRequestBody } from '@/lib/validation/parse';
 import { PasswordResetRequestSchema } from '@/lib/validation/schemas';
 import { generateOpaqueToken, sha256Hex } from '@/lib/crypto';
@@ -13,7 +13,7 @@ import { appendAuditEvent } from '@/lib/auth/session';
 export async function POST(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
-    checkRateLimit(req, 'auth');
+    await checkRateLimitDistributed(req, 'auth');
     await ensurePgliteMigrated();
     const body = await validateRequestBody(req, PasswordResetRequestSchema);
     const db = getDb();
@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
     });
 
     let devResetToken: string | undefined;
-    if (emailRow?.account.localCredential) {
+    if (emailRow?.verificationStatus === 'VERIFIED' && emailRow.account.localCredential) {
       const raw = generateOpaqueToken(24);
       await db.$transaction(async (tx) => {
         await tx.accountLocalCredential.update({

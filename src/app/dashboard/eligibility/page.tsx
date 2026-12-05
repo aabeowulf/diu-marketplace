@@ -30,7 +30,10 @@ export default function EligibilityPage() {
       ]);
       setSummary(sumRes.data);
       setCases(casesRes.data);
-      if (casesRes.data[0]) setClarifyCaseId(casesRes.data[0].id);
+      const openCase = casesRes.data.find(
+        (c) => !['ELIGIBLE', 'WITHDRAWN'].includes(c.caseStatus)
+      );
+      setClarifyCaseId(openCase?.id ?? '');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load eligibility.');
     } finally {
@@ -184,7 +187,7 @@ export default function EligibilityPage() {
                 </div>
               ))}
 
-              {cases.length > 0 && (
+              {Boolean(clarifyCaseId) && (
                 <form onSubmit={submitClarification} className="space-y-3 border-t border-border pt-4">
                   <Label htmlFor="clarify-msg">Submit Clarification on Active Case</Label>
                   <Textarea

@@ -75,10 +75,46 @@ export function jsonError(err: unknown, requestId: string, routePath?: string): 
 const MAX_JSON_BODY_BYTES = 131_072;
 
 export async function parseStrictJson(req: NextRequest): Promise<unknown> {
+  const contentLength = req.headers.get('content-length');
+  if (contentLength) {
+    const declared = Number.parseInt(contentLength, 10);
+    if (Number.isFinite(declared) && declared > MAX_JSON_BODY_BYTES) {
+      throw new ApiException({
+        status: 413,
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'JSON request body exceeds maximum allowed size (128 KB).',
+      });
+    }
+  }
+
   let rawText: string;
   try {
-    rawText = await req.text();
-  } catch {
+    if (req.body) {
+      const reader = req.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_JSON_BODY_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            throw new ApiException({
+              status: 413,
+              code: 'PAYLOAD_TOO_LARGE',
+              message: 'JSON request body exceeds maximum allowed size (128 KB).',
+            });
+          }
+          chunks.push(value);
+        }
+      }
+      rawText = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+    } else {
+      rawText = await req.text();
+    }
+  } catch (err) {
+    if (err instanceof ApiException) throw err;
     throw new ApiException({
       status: 400,
       code: 'BAD_REQUEST',

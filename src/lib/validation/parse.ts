@@ -36,3 +36,32 @@ export function assertUuid(val: string, fieldName = 'id'): string {
   }
   return val;
 }
+
+export function parseEnumParam<T extends string>(
+  raw: string | null,
+  allowed: readonly T[],
+  fieldName: string
+): T | undefined {
+  if (!raw) return undefined;
+  if ((allowed as readonly string[]).includes(raw)) {
+    return raw as T;
+  }
+  throw new ApiException({
+    status: 400,
+    code: 'BAD_REQUEST',
+    message: `Invalid value for ${fieldName}.`,
+  });
+}
+
+export function parseIsoDateParam(raw: string | null, fieldName: string): Date | undefined {
+  if (!raw) return undefined;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) {
+    throw new ApiException({
+      status: 400,
+      code: 'BAD_REQUEST',
+      message: `Invalid ISO date for ${fieldName}.`,
+    });
+  }
+  return d;
+}

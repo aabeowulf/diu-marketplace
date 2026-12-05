@@ -6,7 +6,7 @@ import { assertUuid, validateRequestBody } from '@/lib/validation/parse';
 import { ApproveProductRevisionRequestSchema } from '@/lib/validation/schemas';
 import { parseIfMatchVersion } from '@/lib/crypto';
 import { ApiException } from '@/lib/errors';
-import { toProductRevisionDto } from '@/domain/catalogue/projections';
+import { syncProductChildRecords, toProductRevisionDto } from '@/domain/catalogue/projections';
 import { enqueueOutboxEvent } from '@/domain/outbox/worker';
 
 /**
@@ -52,17 +52,53 @@ export async function POST(
     }
 
     const snap = rev.proposedSnapshot as Record<string, unknown>;
-    const nextPriceMode =
-      (snap.priceMode as 'FIXED_PRICE' | 'PRICE_ON_REQUEST' | undefined) ??
-      product.pricingMode;
-    const nextBasePrice =
-      nextPriceMode === 'PRICE_ON_REQUEST'
-        ? null
-        : typeof snap.price === 'string'
-          ? snap.price
-          : product.basePrice;
+    if (typeof snap.categoryId === 'string') {
+      const cat = await db.productCategory.findUnique({ where: { id: snap.categoryId } });
+      if (!cat || cat.categoryStatus !== 'ACTIVE') {
+        throw new ApiException({ status: 422, code: 'VALIDATION_FAILED', message: 'Invalid or retired product category in revision.' });
+      }
+    }
 
     const approved = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM product WHERE id = ${productId}::uuid FOR UPDATE`;
+      const freshProd = await tx.product.findFirst({ where: { id: productId, shopId } });
+      if (!freshProd || freshProd.productStatus === 'ARCHIVED') {
+        throw new ApiException({ status: freshProd ? 409 : 404, code: freshProd ? 'CONFLICT' : 'NOT_FOUND', message: freshProd ? 'Archived products cannot accept revisions.' : 'Product not found.' });
+      }
+
+      const freshRev = await tx.productRevision.findFirst({ where: { id: revisionId, productId } });
+      if (!freshRev || freshRev.revisionStatus !== 'PENDING') {
+        throw new ApiException({ status: 409, code: 'TRANSITION_ALREADY_COMPLETED', message: 'Revision is not pending.' });
+      }
+      if (freshRev.basePublishedVersion !== freshProd.publishedVersion) {
+        throw new ApiException({
+          status: 409,
+          code: 'VERSION_CONFLICT',
+          message: 'Product has changed since this revision was submitted.',
+        });
+      }
+
+      const nextPriceMode =
+        (snap.priceMode as 'FIXED_PRICE' | 'PRICE_ON_REQUEST' | undefined) ??
+        freshProd.pricingMode;
+      const nextBasePrice =
+        nextPriceMode === 'PRICE_ON_REQUEST'
+          ? null
+          : typeof snap.price === 'string'
+            ? snap.price
+            : freshProd.basePrice;
+      if (nextPriceMode === 'FIXED_PRICE' && (!nextBasePrice || Number(nextBasePrice) <= 0)) {
+        throw new ApiException({
+          status: 422,
+          code: 'INVALID_PRICE_MODE',
+          message: 'FIXED_PRICE revision requires a positive price.',
+        });
+      }
+
+      const targetCategoryId =
+        typeof snap.categoryId === 'string' ? snap.categoryId : freshProd.productCategoryId;
+      const nextTitle = typeof snap.title === 'string' ? snap.title : freshProd.title;
+
       const updatedProd = await tx.product.update({
         where: { id: productId },
         data: {
@@ -70,19 +106,44 @@ export async function POST(
           ...(typeof snap.shortDescription === 'string'
             ? { shortDescription: snap.shortDescription }
             : {}),
-          ...(typeof snap.description === 'string' ? { description: snap.description } : {}),
+          ...(snap.description === null || typeof snap.description === 'string'
+            ? { description: snap.description }
+            : {}),
+          ...(typeof snap.categoryId === 'string' ? { productCategoryId: snap.categoryId } : {}),
+          ...(typeof snap.availabilityStatus === 'string'
+            ? { availabilityStatus: snap.availabilityStatus as 'AVAILABLE' | 'UNAVAILABLE' | 'SEASONAL' | 'CONTACT_FOR_AVAILABILITY' }
+            : {}),
           pricingMode: nextPriceMode,
           basePrice: nextBasePrice,
           ...(typeof snap.currency === 'string' ? { currencyCode: snap.currency } : {}),
           productStatus: 'PUBLISHED',
           publishedVersion: { increment: 1 },
-          publishedAt: product.publishedAt ?? new Date(),
+          publishedAt: freshProd.publishedAt ?? new Date(),
           rowVersion: { increment: 1 },
         },
       });
 
-      const updatedRev = await tx.productRevision.update({
-        where: { id: revisionId },
+      await syncProductChildRecords(tx, {
+        productId,
+        shopId,
+        categoryId: targetCategoryId,
+        productTitle: nextTitle,
+        replace: true,
+        variants: Array.isArray(snap.variants)
+          ? (snap.variants as Array<{ name: string; options: Record<string, unknown>; price?: string | null }>)
+          : undefined,
+        tags: Array.isArray(snap.tags) ? (snap.tags as string[]) : undefined,
+        mediaAssetIds: Array.isArray(snap.mediaAssetIds)
+          ? (snap.mediaAssetIds as string[])
+          : undefined,
+        attributes:
+          snap.attributes && typeof snap.attributes === 'object'
+            ? (snap.attributes as Record<string, string | number | boolean | Record<string, unknown>>)
+            : undefined,
+      });
+
+      const revClaim = await tx.productRevision.updateMany({
+        where: { id: revisionId, productId, revisionStatus: 'PENDING' },
         data: {
           revisionStatus: 'APPROVED',
           decidedByAccountId: auth.accountId,
@@ -91,6 +152,10 @@ export async function POST(
           resultingPublishedVersion: updatedProd.publishedVersion,
         },
       });
+      if (revClaim.count === 0) {
+        throw new ApiException({ status: 409, code: 'TRANSITION_ALREADY_COMPLETED', message: 'Revision is not pending.' });
+      }
+      const updatedRev = await tx.productRevision.findUniqueOrThrow({ where: { id: revisionId } });
 
       await appendAuditEvent(tx, {
         actorType: 'ACCOUNT',

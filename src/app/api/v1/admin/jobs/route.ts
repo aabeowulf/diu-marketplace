@@ -4,12 +4,17 @@ import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireAdminCapability } from '@/lib/auth/session';
 import { buildPageResult, parsePaginationParams } from '@/lib/pagination';
+import { parseEnumParam } from '@/lib/validation/parse';
 
 export async function GET(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
     await requireAdminCapability(req, 'ops:jobs');
-    const status = req.nextUrl.searchParams.get('status') as JobExecutionStatus | null;
+    const status = parseEnumParam(
+      req.nextUrl.searchParams.get('status'),
+      ['QUEUED', 'RUNNING', 'SUCCEEDED', 'RETRY_WAIT', 'FAILED', 'DEAD_LETTERED'] as const,
+      'status'
+    ) as JobExecutionStatus | undefined;
     const { limit, offset } = parsePaginationParams(req, 'listOperationalJobs');
 
     const db = getDb();

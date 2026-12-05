@@ -34,8 +34,8 @@ export async function POST(
     }
 
     const rejected = await db.$transaction(async (tx) => {
-      const next = await tx.productRevision.update({
-        where: { id: revisionId },
+      const claim = await tx.productRevision.updateMany({
+        where: { id: revisionId, productId, revisionStatus: 'PENDING' },
         data: {
           revisionStatus: 'REJECTED',
           decidedByAccountId: auth.accountId,
@@ -43,6 +43,10 @@ export async function POST(
           decisionReason: body.decisionReason,
         },
       });
+      if (claim.count === 0) {
+        throw new ApiException({ status: 409, code: 'TRANSITION_ALREADY_COMPLETED', message: 'Revision is not pending.' });
+      }
+      const next = await tx.productRevision.findUniqueOrThrow({ where: { id: revisionId } });
       await appendAuditEvent(tx, {
         actorType: 'ACCOUNT',
         actorAccountId: auth.accountId,

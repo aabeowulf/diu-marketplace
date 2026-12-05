@@ -18,10 +18,10 @@ function buildActionHref(contact: PublicContactDTO): string | null {
     case 'EMAIL':
       return `mailto:${v}`;
     case 'INSTAGRAM':
-      return v.startsWith('http') ? v : `https://instagram.com/${v.replace(/^@/, '')}`;
+      return /^https?:\/\//i.test(v) ? v : `https://instagram.com/${v.replace(/^@/, '')}`;
     case 'MESSENGER':
     case 'WEBSITE':
-      return v.startsWith('http') ? v : `https://${v}`;
+      return /^https?:\/\//i.test(v) ? v : `https://${v}`;
     default:
       return null;
   }

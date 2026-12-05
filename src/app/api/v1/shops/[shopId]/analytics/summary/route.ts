@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireShopRole } from '@/lib/auth/session';
-import { assertUuid } from '@/lib/validation/parse';
+import { assertUuid, parseIsoDateParam } from '@/lib/validation/parse';
 
 export async function GET(
   req: NextRequest,
@@ -15,8 +15,8 @@ export async function GET(
     await requireShopRole(req, shopId, ['OWNER', 'MANAGER']);
 
     const sp = req.nextUrl.searchParams;
-    const from = sp.get('from') ? new Date(sp.get('from')!) : new Date(Date.now() - 30 * 86400_000);
-    const to = sp.get('to') ? new Date(sp.get('to')!) : new Date();
+    const from = parseIsoDateParam(sp.get('from'), 'from') ?? new Date(Date.now() - 30 * 86400_000);
+    const to = parseIsoDateParam(sp.get('to'), 'to') ?? new Date();
 
     const db = getDb();
     const rows = await db.shopDailyAggregate.findMany({

@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { ensurePgliteMigrated, getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { assertUuid, validateRequestBody } from '@/lib/validation/parse';
 import { RecordContactClickRequestSchema } from '@/lib/validation/schemas';
 import { checkIdempotency } from '@/lib/idempotency';
@@ -18,7 +18,7 @@ export async function POST(
 ) {
   const requestId = resolveRequestId(req);
   try {
-    checkRateLimit(req, 'contact_click');
+    await checkRateLimitDistributed(req, 'contact_click');
     await ensurePgliteMigrated();
     const { shopId } = await context.params;
     assertUuid(shopId, 'shopId');

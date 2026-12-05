@@ -100,7 +100,7 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [st, el, mc, ap, po, au, jb, rl] = await Promise.all([
+      const results = await Promise.allSettled([
         apiRequest<PlatformStats>('/api/v1/admin/analytics/platform'),
         apiRequest<EligibilityCaseRow[]>('/api/v1/admin/eligibility/cases?limit=30'),
         apiRequest<ModerationCaseRow[]>('/api/v1/admin/moderation/cases?limit=30'),
@@ -110,14 +110,22 @@ export default function AdminDashboardPage() {
         apiRequest<JobRow[]>('/api/v1/admin/jobs?limit=30'),
         apiRequest<{ roles: Array<{ roleKey: string; roleName: string; permissions: string[] }> }>('/api/v1/admin/roles'),
       ]);
-      setStats(st.data);
-      setEligCases(el.data);
-      setModCases(mc.data);
-      setAppeals(ap.data);
-      setPolicies(po.data);
-      setAuditEvents(au.data);
-      setJobs(jb.data);
-      setRolesInfo(rl.data);
+
+      const [st, el, mc, ap, po, au, jb, rl] = results;
+      const anyFulfilled = results.some((r) => r.status === 'fulfilled');
+      if (!anyFulfilled) {
+        const firstErr = results.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+        throw firstErr?.reason ?? new Error('MFA-verified platform administration role is required.');
+      }
+
+      if (st.status === 'fulfilled') setStats(st.value.data);
+      if (el.status === 'fulfilled') setEligCases(el.value.data);
+      if (mc.status === 'fulfilled') setModCases(mc.value.data);
+      if (ap.status === 'fulfilled') setAppeals(ap.value.data);
+      if (po.status === 'fulfilled') setPolicies(po.value.data);
+      if (au.status === 'fulfilled') setAuditEvents(au.value.data);
+      if (jb.status === 'fulfilled') setJobs(jb.value.data);
+      if (rl.status === 'fulfilled') setRolesInfo(rl.value.data);
     } catch (err) {
       setError(
         err instanceof Error
@@ -171,22 +179,32 @@ export default function AdminDashboardPage() {
 
   async function decideAppeal(appealId: string, outcome: 'UPHELD' | 'OVERTURNED') {
     setNotice(null);
-    await apiRequest(`/api/v1/admin/moderation/appeals/${appealId}/decision`, {
-      method: 'POST',
-      body: { outcome, reason: `Moderator decided appeal: ${outcome}` },
-    });
-    setNotice(`Appeal ${outcome}.`);
-    await loadAll();
+    setError(null);
+    try {
+      await apiRequest(`/api/v1/admin/moderation/appeals/${appealId}/decision`, {
+        method: 'POST',
+        body: { outcome, reason: `Moderator decided appeal: ${outcome}` },
+      });
+      setNotice(`Appeal ${outcome}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Appeal decision failed.');
+    }
   }
 
   async function replayJob(jobId: string) {
     setNotice(null);
-    await apiRequest(`/api/v1/admin/jobs/${jobId}/replay`, {
-      method: 'POST',
-      body: { reason: 'Admin operational replay' },
-    });
-    setNotice(`Replayed job ${jobId}.`);
-    await loadAll();
+    setError(null);
+    try {
+      await apiRequest(`/api/v1/admin/jobs/${jobId}/replay`, {
+        method: 'POST',
+        body: { reason: 'Admin operational replay' },
+      });
+      setNotice(`Replayed job ${jobId}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Job replay failed.');
+    }
   }
 
   const navTabs: Array<{ key: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [

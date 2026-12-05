@@ -56,12 +56,6 @@ export async function POST(
 
     const cfg = getConfig();
     const now = new Date();
-    const validUntil = body.validUntil
-      ? new Date(body.validUntil)
-      : body.decision === 'ELIGIBLE'
-        ? new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000)
-        : null;
-
     const nextCaseStatus =
       body.decision === 'ELIGIBLE'
         ? 'ELIGIBLE'
@@ -71,10 +65,23 @@ export async function POST(
             ? 'EXPIRED'
             : 'EXCEPTION_REVIEW';
 
+    const validUntil = body.validUntil
+      ? new Date(body.validUntil)
+      : body.decision === 'ELIGIBLE'
+        ? new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000)
+        : nextCaseStatus === 'EXCEPTION_REVIEW'
+          ? kase.validUntil
+          : null;
+
     const decision = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM account WHERE id = ${kase.accountId}::uuid FOR UPDATE`;
+      const freshCase = await tx.eligibilityCase.findUnique({ where: { id: caseId } });
+      if (!freshCase) {
+        throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Eligibility case not found.' });
+      }
       if (nextCaseStatus === 'ELIGIBLE' || nextCaseStatus === 'INELIGIBLE' || nextCaseStatus === 'EXPIRED') {
         await tx.eligibilityCase.updateMany({
-          where: { accountId: kase.accountId, isCurrent: true, id: { not: caseId } },
+          where: { accountId: freshCase.accountId, isCurrent: true, id: { not: caseId } },
           data: { isCurrent: false },
         });
       }
@@ -83,8 +90,8 @@ export async function POST(
         where: { id: caseId },
         data: {
           caseStatus: nextCaseStatus,
-          isCurrent: nextCaseStatus !== 'EXCEPTION_REVIEW' ? true : kase.isCurrent,
-          validFrom: nextCaseStatus === 'ELIGIBLE' ? now : kase.validFrom,
+          isCurrent: nextCaseStatus !== 'EXCEPTION_REVIEW' ? true : freshCase.isCurrent,
+          validFrom: nextCaseStatus === 'ELIGIBLE' ? now : freshCase.validFrom,
           validUntil,
           closedAt: nextCaseStatus === 'EXCEPTION_REVIEW' ? null : now,
         },

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { getConfig } from '../env';
 import { ApiException } from '../errors';
+import { isDiuInstitutionalEmail } from '../auth/session';
 
 export interface OidcDiscoveryDocument {
   issuer: string;
@@ -64,7 +65,16 @@ export function generatePkcePair(): { codeVerifier: string; codeChallenge: strin
 }
 
 export async function fetchOidcDiscovery(issuer: string): Promise<OidcDiscoveryDocument> {
-  const url = `${issuer.replace(/\/$/, '')}/.well-known/openid-configuration`;
+  const normalizedIssuer = issuer.replace(/\/$/, '');
+  const parsedIssuer = new URL(normalizedIssuer);
+  if (parsedIssuer.protocol !== 'https:') {
+    throw new ApiException({
+      status: 503,
+      code: 'ELIGIBILITY_SOURCE_UNAVAILABLE',
+      message: 'OIDC issuer must use HTTPS.',
+    });
+  }
+  const url = `${normalizedIssuer}/.well-known/openid-configuration`;
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) {
     throw new ApiException({
@@ -80,6 +90,22 @@ export async function fetchOidcDiscovery(issuer: string): Promise<OidcDiscoveryD
       code: 'ELIGIBILITY_SOURCE_UNAVAILABLE',
       message: 'Incomplete OIDC discovery metadata.',
     });
+  }
+  if (doc.issuer && doc.issuer.replace(/\/$/, '') !== normalizedIssuer) {
+    throw new ApiException({
+      status: 503,
+      code: 'ELIGIBILITY_SOURCE_UNAVAILABLE',
+      message: 'OIDC discovery issuer mismatch.',
+    });
+  }
+  for (const endpoint of [doc.authorization_endpoint, doc.token_endpoint, doc.jwks_uri]) {
+    if (new URL(endpoint).protocol !== 'https:') {
+      throw new ApiException({
+        status: 503,
+        code: 'ELIGIBILITY_SOURCE_UNAVAILABLE',
+        message: 'OIDC discovery endpoints must use HTTPS.',
+      });
+    }
   }
   return doc as OidcDiscoveryDocument;
 }
@@ -144,8 +170,7 @@ export function extractInstitutionalClaims(claims: Record<string, unknown>): Ins
       ? claims.name.trim()
       : email.split('@')[0] || 'DIU Student';
 
-  const institutionalDomainMatch =
-    email.endsWith('@diu.edu.bd') || email.endsWith('@s.diu.edu.bd');
+  const institutionalDomainMatch = isDiuInstitutionalEmail(email);
 
   return {
     sub,

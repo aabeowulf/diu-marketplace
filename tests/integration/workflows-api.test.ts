@@ -1,16 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { NextRequest } from 'next/server';
 import { ensurePgliteMigrated, getDb, resetTestDatabase } from '../../src/lib/db';
 import { runSeed } from '../../prisma/seed';
-import { processPendingOutboxBatch } from '../../src/domain/outbox/worker';
+import { aggregatePendingAnalytics, processPendingOutboxBatch } from '../../src/domain/outbox/worker';
 
 import { POST as registerPost } from '../../src/app/api/v1/auth/register/route';
 import { POST as loginPost } from '../../src/app/api/v1/auth/login/route';
 import { GET as sessionGet } from '../../src/app/api/v1/auth/session/route';
+import { POST as resetReqPost } from '../../src/app/api/v1/auth/password-reset/request/route';
+import { POST as resetConfirmPost } from '../../src/app/api/v1/auth/password-reset/confirm/route';
 import { PATCH as updateMePatch } from '../../src/app/api/v1/me/route';
+import { POST as addMyEmailPost } from '../../src/app/api/v1/me/emails/route';
+import { GET as adminModCasesGet } from '../../src/app/api/v1/admin/moderation/cases/route';
 import { GET as manageShopGet } from '../../src/app/api/v1/shops/[shopId]/manage/route';
 import { POST as confirmEmailPost } from '../../src/app/api/v1/me/emails/[emailId]/verification/confirm/route';
 import { GET as listMyCasesGet } from '../../src/app/api/v1/me/eligibility/cases/route';
@@ -802,5 +807,355 @@ describe('End-to-End API & Database Workflows (PostgreSQL / PGlite)', () => {
       (await mediaPublicGet(makeJsonReq(`/api/v1/media/${polyIntent.mediaId}/public`), { params: Promise.resolve({ mediaId: polyIntent.mediaId }) })).status,
       404
     );
+  });
+
+  it('prevents analytics double-counting, TOTP replay, expired idempotency crash, invalid admin filters, unverified reset, and exposes shop suspension on media/revisions', async () => {
+    const db = getDb();
+    const seedPassword = process.env.SEED_DEV_PASSWORD ?? 'DiuMarket@2026!';
+
+    const adminToken = (
+      await (
+        await loginPost(
+          makeJsonReq('/api/v1/auth/login', {
+            method: 'POST',
+            body: { email: 'admin.demo@diu.edu.bd', password: seedPassword, clientType: 'NATIVE', totpCode: '123456' },
+          })
+        )
+      ).json()
+    ).data.bearerToken as string;
+
+    const rafiqLoginJson = await (
+      await loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: 'rafiq.cse@diu.edu.bd', password: seedPassword, clientType: 'NATIVE' },
+        })
+      )
+    ).json();
+    const rafiqToken = rafiqLoginJson.data.bearerToken as string;
+    const rafiqAccountId = rafiqLoginJson.data.accountId as string;
+
+    // 1. Invalid admin query enum returns 400 BAD_REQUEST instead of 500
+    const badQueryRes = await adminModCasesGet(
+      makeJsonReq('/api/v1/admin/moderation/cases?status=INVALID_ENUM', { bearer: adminToken })
+    );
+    assert.equal(badQueryRes.status, 400);
+    assert.equal((await badQueryRes.json()).error.code, 'BAD_REQUEST');
+
+    const rafiqShop = await db.shop.findFirstOrThrow({
+      where: { slugHistory: { some: { slug: 'diu-tech-corner', isCurrent: true } } },
+      include: { contactMethods: true, products: { where: { productStatus: 'PUBLISHED' }, take: 1 } },
+    });
+    const prodCat = await db.productCategory.findFirstOrThrow({ where: { categoryStatus: 'ACTIVE' } });
+
+    // 2. Expired ApiIdempotencyRecord allows clean key reuse without P2002
+    const expiredKey = `idem-expired-${runId}`;
+    const expiredKeyHash = crypto.createHash('sha256').update(expiredKey).digest('hex');
+    await db.apiIdempotencyRecord.create({
+      data: {
+        accountId: rafiqAccountId,
+        operationKey: `createProduct:${rafiqShop.id}`,
+        idempotencyKeyHash: expiredKeyHash,
+        requestFingerprint: '0'.repeat(64),
+        resultResourceType: 'PRODUCT',
+        responseStatusCode: 201,
+        expiresAt: new Date(Date.now() - 60_000),
+      },
+    });
+    const reusedProdRes = await createProductPost(
+      makeJsonReq(`/api/v1/shops/${rafiqShop.id}/manage/products`, {
+        method: 'POST',
+        bearer: rafiqToken,
+        idemKey: expiredKey,
+        body: {
+          title: 'Expired Idempotency Key Reuse Test',
+          categoryId: prodCat.id,
+          priceMode: 'PRICE_ON_REQUEST',
+        },
+      }),
+      { params: Promise.resolve({ shopId: rafiqShop.id }) }
+    );
+    assert.equal(reusedProdRes.status, 201);
+
+    // 3. Concurrent contact clicks + concurrent aggregatePendingAnalytics do not double-count
+    const beforeAgg = await db.shopDailyAggregate.aggregate({
+      where: { shopId: rafiqShop.id },
+      _sum: { contactClickCount: true },
+    });
+    const beforeClicks = Number(beforeAgg._sum.contactClickCount ?? BigInt(0));
+    const contactId = rafiqShop.contactMethods[0]!.id;
+    await contactClickPost(
+      makeJsonReq(`/api/v1/shops/${rafiqShop.id}/contact-clicks`, {
+        method: 'POST',
+        body: { contactMethodId: contactId, context: { surface: 'SHOP_PAGE' } },
+      }),
+      { params: Promise.resolve({ shopId: rafiqShop.id }) }
+    );
+    await Promise.all([aggregatePendingAnalytics(), aggregatePendingAnalytics()]);
+    const afterAgg = await db.shopDailyAggregate.aggregate({
+      where: { shopId: rafiqShop.id },
+      _sum: { contactClickCount: true },
+    });
+    assert.equal(Number(afterAgg._sum.contactClickCount ?? BigInt(0)), beforeClicks + 1);
+
+    // 4. Student with mfaEnabled: true requires RFC 6238 TOTP and rejects step replay
+    const totpUserEmail = `mfa.student.${runId}@diu.edu.bd`;
+    const regMfa = await registerPost(
+      makeJsonReq('/api/v1/auth/register', {
+        method: 'POST',
+        body: { displayName: 'MFA Student', email: totpUserEmail, password: 'StrongPassword#2026' },
+      })
+    );
+    assert.equal(regMfa.status, 201);
+    const mfaAccId = (await regMfa.json()).data.account.id as string;
+    const base32Secret = 'JBSWY3DPEHPK3PXP'; // RFC 6238 10-byte test secret "Hello!\xDE\xAD\xBE\xEF"
+    await db.accountLocalCredential.update({
+      where: { accountId: mfaAccId },
+      data: { mfaEnabled: true, mfaTotpSecretRef: `totp:${base32Secret}` },
+    });
+
+    const missingTotp = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: totpUserEmail, password: 'StrongPassword#2026', clientType: 'NATIVE' },
+      })
+    );
+    assert.equal(missingTotp.status, 403);
+    assert.equal((await missingTotp.json()).error.code, 'MFA_REQUIRED');
+
+    const keyBytes = Buffer.from([0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x21, 0xde, 0xad, 0xbe, 0xef]);
+    const stepBuf = Buffer.alloc(8);
+    stepBuf.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000 / 30)));
+    const hmac = crypto.createHmac('sha1', keyBytes).update(stepBuf).digest();
+    const off = hmac[hmac.length - 1]! & 0x0f;
+    const code = (
+      (((hmac[off]! & 0x7f) << 24) |
+        ((hmac[off + 1]! & 0xff) << 16) |
+        ((hmac[off + 2]! & 0xff) << 8) |
+        (hmac[off + 3]! & 0xff)) %
+      1_000_000
+    )
+      .toString()
+      .padStart(6, '0');
+
+    const validTotp = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: totpUserEmail, password: 'StrongPassword#2026', clientType: 'NATIVE', totpCode: code },
+      })
+    );
+    assert.equal(validTotp.status, 200);
+    const mfaBearer = (await validTotp.json()).data.bearerToken as string;
+
+    const replayTotp = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: totpUserEmail, password: 'StrongPassword#2026', clientType: 'NATIVE', totpCode: code },
+      })
+    );
+    assert.equal(replayTotp.status, 403);
+
+    // 5. Unverified secondary email is blocked from password-reset token issuance & confirmation
+    const unverifiedEmail = `unverified.${runId}@diu.edu.bd`;
+    const addEmailRes = await addMyEmailPost(
+      makeJsonReq('/api/v1/me/emails', {
+        method: 'POST',
+        bearer: mfaBearer,
+        body: { email: unverifiedEmail },
+      })
+    );
+    assert.equal(addEmailRes.status, 201);
+    const resetReqRes = await resetReqPost(
+      makeJsonReq('/api/v1/auth/password-reset/request', {
+        method: 'POST',
+        body: { email: unverifiedEmail },
+      })
+    );
+    assert.equal(resetReqRes.status, 202);
+    assert.equal((await resetReqRes.json()).data.devResetToken, undefined);
+
+    await db.accountLocalCredential.update({
+      where: { accountId: mfaAccId },
+      data: { passwordResetHash: 'sha256', passwordResetExpires: new Date(Date.now() + 60_000) },
+    });
+    const resetConfirmBlocked = await resetConfirmPost(
+      makeJsonReq('/api/v1/auth/password-reset/confirm', {
+        method: 'POST',
+        body: { email: unverifiedEmail, token: 'any-token-value-1234', newPassword: 'NewStrongPassword#2026' },
+      })
+    );
+    assert.equal(resetConfirmBlocked.status, 400);
+
+    // 6. Product revision preserves availabilityStatus/tags/variants and rejects concurrent double-approve
+    const revCreateRes = await createProductPost(
+      makeJsonReq(`/api/v1/shops/${rafiqShop.id}/manage/products`, {
+        method: 'POST',
+        bearer: rafiqToken,
+        idemKey: `idem-rev-prod-${runId}`,
+        body: {
+          title: 'Keychron K2 Mechanical Keyboard',
+          categoryId: prodCat.id,
+          priceMode: 'FIXED_PRICE',
+          price: '6500.00',
+          tags: ['keyboard'],
+        },
+      }),
+      { params: Promise.resolve({ shopId: rafiqShop.id }) }
+    );
+    assert.equal(revCreateRes.status, 201);
+    const revProdId = (await revCreateRes.json()).data.id as string;
+    assert.equal(
+      (
+        await publishProductPost(
+          makeJsonReq(`/api/v1/shops/${rafiqShop.id}/products/${revProdId}/publish`, {
+            method: 'POST',
+            bearer: rafiqToken,
+            body: { confirm: true },
+          }),
+          { params: Promise.resolve({ shopId: rafiqShop.id, productId: revProdId }) }
+        )
+      ).status,
+      200
+    );
+
+    const activeTags = await db.productTag.findMany({ where: { tagStatus: 'ACTIVE' }, take: 2 });
+    const revTags = activeTags.map((t) => t.tagKey);
+
+    const revSubmit = await submitRevisionPost(
+      makeJsonReq(`/api/v1/shops/${rafiqShop.id}/products/${revProdId}/revisions`, {
+        method: 'POST',
+        bearer: rafiqToken,
+        idemKey: `idem-rev-sub-${runId}`,
+        body: {
+          basePublishedVersion: 1,
+          proposedSnapshot: {
+            schemaVersion: 1,
+            title: 'Keychron K2 Pro (Updated)',
+            availabilityStatus: 'SEASONAL',
+            tags: revTags,
+            variants: [{ name: 'Switch', options: { type: 'Brown' } }],
+          },
+        },
+      }),
+      { params: Promise.resolve({ shopId: rafiqShop.id, productId: revProdId }) }
+    );
+    assert.equal(revSubmit.status, 201);
+    const revId = (await revSubmit.json()).data.id as string;
+
+    const appRev1 = await approveRevisionPost(
+      makeJsonReq(`/api/v1/shops/${rafiqShop.id}/products/${revProdId}/revisions/${revId}/approve`, {
+        method: 'POST',
+        bearer: rafiqToken,
+        body: { decisionReason: 'Apply tags, variants, and availability' },
+      }),
+      { params: Promise.resolve({ shopId: rafiqShop.id, productId: revProdId, revisionId: revId }) }
+    );
+    assert.equal(appRev1.status, 200);
+    const appRev2 = await approveRevisionPost(
+      makeJsonReq(`/api/v1/shops/${rafiqShop.id}/products/${revProdId}/revisions/${revId}/approve`, {
+        method: 'POST',
+        bearer: rafiqToken,
+        body: { decisionReason: 'Duplicate approve' },
+      }),
+      { params: Promise.resolve({ shopId: rafiqShop.id, productId: revProdId, revisionId: revId }) }
+    );
+    assert.equal(appRev2.status, 409);
+
+    const updatedProdRes = await getPublicProductGet(makeJsonReq(`/api/v1/products/${revProdId}`), {
+      params: Promise.resolve({ productId: revProdId }),
+    });
+    const updatedProd = (await updatedProdRes.json()).data;
+    assert.equal(updatedProd.availabilityStatus, 'SEASONAL');
+    assert.equal(updatedProd.tags.length, revTags.length);
+    assert.equal(updatedProd.variants.length, 1);
+
+    // 7. Public approved media is hidden (404) when owning shop is SUSPENDED, and visible again after appeal OVERTURNED
+    const mediaIntent = await uploadIntentPost(
+      makeJsonReq('/api/v1/media/upload-intents', {
+        method: 'POST',
+        bearer: rafiqToken,
+        idemKey: `idem-susp-media-${runId}`,
+        body: { shopId: rafiqShop.id, fileName: 'logo.png', contentType: 'image/png', sizeBytes: validTinyPngBuffer().length },
+      })
+    );
+    const mData = (await mediaIntent.json()).data;
+    await quarantinePut(
+      new NextRequest(new URL(mData.uploadUrl, 'http://localhost:3000'), {
+        method: 'PUT',
+        headers: { 'x-upload-token': mData.uploadToken },
+        body: new Uint8Array(validTinyPngBuffer()),
+      }),
+      { params: Promise.resolve({ mediaId: mData.mediaId }) }
+    );
+    assert.equal(
+      (
+        await mediaCompletePost(
+          makeJsonReq(`/api/v1/media/${mData.mediaId}/complete`, {
+            method: 'POST',
+            bearer: rafiqToken,
+            body: { uploadToken: mData.uploadToken },
+          }),
+          { params: Promise.resolve({ mediaId: mData.mediaId }) }
+        )
+      ).status,
+      202
+    );
+    assert.equal(
+      (await mediaPublicGet(makeJsonReq(`/api/v1/media/${mData.mediaId}/public`), { params: Promise.resolve({ mediaId: mData.mediaId }) })).status,
+      200
+    );
+
+    const shopReport = await reportPost(
+      makeJsonReq('/api/v1/reports', {
+        method: 'POST',
+        bearer: mfaBearer,
+        idemKey: `idem-shop-rep-${runId}`,
+        body: { targetType: 'SHOP', targetId: rafiqShop.id, reasonCode: 'OTHER', details: 'Verify suspension media visibility' },
+      })
+    );
+    assert.equal(shopReport.status, 202);
+    const shopRepData = (await shopReport.json()).data;
+    const modSuspRes = await modActionPost(
+      makeJsonReq(`/api/v1/admin/moderation/cases/${shopRepData.caseId}/actions`, {
+        method: 'POST',
+        bearer: adminToken,
+        idemKey: `idem-shop-susp-${runId}`,
+        body: { actionType: 'RESTRICT', reasonCode: 'CHECK', explanation: 'Temporary suspension', targetVersion: Number(rafiqShop.rowVersion) },
+      }),
+      { params: Promise.resolve({ caseId: shopRepData.caseId }) }
+    );
+    assert.equal(modSuspRes.status, 201);
+    assert.equal(
+      (await mediaPublicGet(makeJsonReq(`/api/v1/media/${mData.mediaId}/public`), { params: Promise.resolve({ mediaId: mData.mediaId }) })).status,
+      404
+    );
+
+    const appealRes = await appealPost(
+      makeJsonReq(`/api/v1/reports/${shopRepData.reportId}/appeals`, {
+        method: 'POST',
+        bearer: rafiqToken,
+        idemKey: `idem-shop-appeal-${runId}`,
+        body: { grounds: 'Issue resolved' },
+      }),
+      { params: Promise.resolve({ reportId: shopRepData.reportId }) }
+    );
+    assert.equal(appealRes.status, 202);
+    const shopAppealId = (await appealRes.json()).data.id as string;
+    const overturnRes = await decideAppealPost(
+      makeJsonReq(`/api/v1/admin/moderation/appeals/${shopAppealId}/decision`, {
+        method: 'POST',
+        bearer: adminToken,
+        idemKey: `idem-shop-overturn-${runId}`,
+        body: { outcome: 'OVERTURNED', reason: 'Confirmed compliant' },
+      }),
+      { params: Promise.resolve({ appealId: shopAppealId }) }
+    );
+    assert.equal(overturnRes.status, 200);
+    assert.equal(
+      (await mediaPublicGet(makeJsonReq(`/api/v1/media/${mData.mediaId}/public`), { params: Promise.resolve({ mediaId: mData.mediaId }) })).status,
+      200
+    );
+    // Test processPendingOutboxBatch handles concurrent calls cleanly
+    await Promise.all([processPendingOutboxBatch(25), processPendingOutboxBatch(25)]);
   });
 });

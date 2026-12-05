@@ -1,6 +1,7 @@
 import {
   MediaAsset,
   MediaDerivative,
+  Prisma,
   Product,
   ProductAttributeDefinition,
   ProductAttributeValue,
@@ -21,6 +22,7 @@ import {
   ShopSecondaryCategory,
   ShopSlugHistory,
 } from '@prisma/client';
+import { ApiException } from '../../lib/errors';
 import {
   MediaAssetDTO,
   OwnershipTransferDTO,
@@ -173,7 +175,7 @@ export type HydratedPublicShop = Shop & {
   primaryCategory: ShopCategory | null;
   secondaryCategories?: Array<ShopSecondaryCategory & { shopCategory: ShopCategory }>;
   slugHistory: ShopSlugHistory[];
-  contactMethods: ShopContactMethod[];
+  contactMethods?: ShopContactMethod[];
   publicLocation: ShopPublicLocation | null;
   _count?: { products: number };
 };
@@ -202,16 +204,17 @@ export function toPublicShopSummary(s: HydratedPublicShop, publishedProductCount
 
 export function toPublicShopDetail(
   s: HydratedPublicShop,
-  publishedProducts: HydratedPublicProduct[]
+  publishedProducts: HydratedPublicProduct[],
+  totalPublishedCount?: number
 ): PublicShopDetailDTO {
-  const summary = toPublicShopSummary(s, publishedProducts.length);
+  const summary = toPublicShopSummary(s, totalPublishedCount ?? publishedProducts.length);
   return {
     ...summary,
     description: s.profile?.description ?? null,
     secondaryCategories: (s.secondaryCategories ?? []).map((sc) =>
       toPublicCategoryDto(sc.shopCategory)
     ),
-    contacts: s.contactMethods
+    contacts: (s.contactMethods ?? [])
       .filter((c) => c.isPublic && c.validationStatus === 'VALID')
       .sort((a, b) => a.displayOrder - b.displayOrder)
       .map((c) => ({
@@ -403,4 +406,141 @@ export function toShopMemberDto(
     membershipStatus: m.membershipStatus,
     joinedAt: m.joinedAt.toISOString(),
   };
+}
+
+export async function verifyApprovedShopMediaIds(
+  tx: Prisma.TransactionClient,
+  shopId: string,
+  mediaAssetIds: string[]
+): Promise<string[]> {
+  const uniqueIds = Array.from(new Set(mediaAssetIds));
+  if (uniqueIds.length === 0) return [];
+  const validAssets = await tx.mediaAsset.count({
+    where: {
+      id: { in: uniqueIds },
+      shopId,
+      assetStatus: 'READY',
+    },
+  });
+  if (validAssets !== uniqueIds.length) {
+    throw new ApiException({
+      status: 409,
+      code: 'MEDIA_NOT_APPROVED',
+      message: 'All attached media assets must belong to this shop and pass safety scanning (READY).',
+    });
+  }
+  return uniqueIds;
+}
+
+export async function syncProductChildRecords(
+  tx: Prisma.TransactionClient,
+  opts: {
+    productId: string;
+    shopId: string;
+    categoryId: string;
+    productTitle: string;
+    replace?: boolean;
+    variants?: Array<{ name: string; options: Record<string, unknown>; price?: string | null }>;
+    tags?: string[];
+    mediaAssetIds?: string[];
+    attributes?: Record<string, string | number | boolean | Record<string, unknown>>;
+  }
+): Promise<void> {
+  if (opts.variants !== undefined) {
+    if (opts.replace) {
+      await tx.productVariant.deleteMany({ where: { productId: opts.productId } });
+    }
+    if (opts.variants.length > 0) {
+      await tx.productVariant.createMany({
+        data: opts.variants.map((v, i) => ({
+          productId: opts.productId,
+          variantLabel: v.name,
+          optionValues: v.options as Prisma.InputJsonValue,
+          priceOverride: v.price ?? null,
+          displayOrder: i,
+        })),
+      });
+    }
+  }
+
+  if (opts.tags !== undefined) {
+    if (opts.replace) {
+      await tx.productTagAssignment.deleteMany({ where: { productId: opts.productId } });
+    }
+    const uniqueTags = Array.from(new Set(opts.tags));
+    if (uniqueTags.length > 0) {
+      const tagRows = await tx.productTag.findMany({
+        where: { tagKey: { in: uniqueTags }, tagStatus: 'ACTIVE' },
+      });
+      if (tagRows.length > 0) {
+        await tx.productTagAssignment.createMany({
+          data: tagRows.map((t) => ({ productId: opts.productId, productTagId: t.id })),
+          skipDuplicates: true,
+        });
+      }
+    }
+  }
+
+  if (opts.mediaAssetIds !== undefined) {
+    const uniqueMedia = await verifyApprovedShopMediaIds(tx, opts.shopId, opts.mediaAssetIds);
+    if (opts.replace) {
+      await tx.productMedia.deleteMany({ where: { productId: opts.productId } });
+    }
+    if (uniqueMedia.length > 0) {
+      await tx.productMedia.createMany({
+        data: uniqueMedia.map((mediaAssetId, i) => ({
+          productId: opts.productId,
+          mediaAssetId,
+          displayOrder: i,
+          altText: opts.productTitle.slice(0, 180),
+          isPrimary: i === 0,
+        })),
+      });
+    }
+  }
+
+  if (opts.attributes !== undefined) {
+    const entries = Object.entries(opts.attributes);
+    if (entries.length > 0) {
+      const defs = await tx.productAttributeDefinition.findMany({
+        where: {
+          productCategoryId: opts.categoryId,
+          attributeKey: { in: entries.map(([k]) => k) },
+        },
+      });
+      const defByKey = new Map(defs.map((d) => [d.attributeKey, d]));
+      for (const [key, val] of entries) {
+        const def = defByKey.get(key);
+        if (!def) continue;
+        await tx.productAttributeValue.upsert({
+          where: {
+            productId_attributeDefinitionId: {
+              productId: opts.productId,
+              attributeDefinitionId: def.id,
+            },
+          },
+          create: {
+            productId: opts.productId,
+            attributeDefinitionId: def.id,
+            valueText: typeof val === 'string' ? val : null,
+            valueNumber: typeof val === 'number' ? val : null,
+            valueBoolean: typeof val === 'boolean' ? val : null,
+            valueJson:
+              typeof val === 'object' && val !== null
+                ? (val as Prisma.InputJsonValue)
+                : Prisma.JsonNull,
+          },
+          update: {
+            valueText: typeof val === 'string' ? val : null,
+            valueNumber: typeof val === 'number' ? val : null,
+            valueBoolean: typeof val === 'boolean' ? val : null,
+            valueJson:
+              typeof val === 'object' && val !== null
+                ? (val as Prisma.InputJsonValue)
+                : Prisma.JsonNull,
+          },
+        });
+      }
+    }
+  }
 }

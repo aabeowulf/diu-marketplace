@@ -4,12 +4,25 @@ import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireAdminCapability } from '@/lib/auth/session';
 import { buildPageResult, parsePaginationParams } from '@/lib/pagination';
+import { parseEnumParam } from '@/lib/validation/parse';
 
 export async function GET(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
     await requireAdminCapability(req, 'eligibility:read');
-    const status = req.nextUrl.searchParams.get('status') as EligibilityCaseStatus | null;
+    const status = parseEnumParam(
+      req.nextUrl.searchParams.get('status'),
+      [
+        'SUBMITTED',
+        'PENDING',
+        'ELIGIBLE',
+        'INELIGIBLE',
+        'EXPIRED',
+        'EXCEPTION_REVIEW',
+        'WITHDRAWN',
+      ] as const,
+      'status'
+    ) as EligibilityCaseStatus | undefined;
     const { limit, offset } = parsePaginationParams(req, 'listEligibilityReviewCases');
 
     const db = getDb();

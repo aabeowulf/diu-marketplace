@@ -40,6 +40,22 @@ export async function PUT(
     if (!asset || asset.uploadedByAccountId !== verified.accountId) {
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Media asset not found.' });
     }
+    if (asset.assetStatus !== 'UPLOADED' && asset.assetStatus !== 'QUARANTINED') {
+      throw new ApiException({ status: 409, code: 'CONFLICT', message: 'Media asset is no longer awaiting upload.' });
+    }
+    if (asset.shopId) {
+      const member = await db.shopMembership.findFirst({
+        where: {
+          shopId: asset.shopId,
+          accountId: verified.accountId,
+          membershipStatus: 'ACTIVE',
+          shopRole: { in: ['OWNER', 'MANAGER', 'EDITOR'] },
+        },
+      });
+      if (!member) {
+        throw new ApiException({ status: 403, code: 'SHOP_ROLE_REQUIRED', message: 'Active shop membership is required.' });
+      }
+    }
 
     const buf = Buffer.from(await req.arrayBuffer());
     const cfg = getConfig();
@@ -50,6 +66,11 @@ export async function PUT(
       throw new ApiException({ status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'Upload exceeds maximum file size.' });
     }
 
+    const actualSha = sha256Hex(buf);
+    if (asset.sha256Checksum && !/^0{64}$/.test(asset.sha256Checksum) && asset.sha256Checksum.toLowerCase() !== actualSha) {
+      throw new ApiException({ status: 422, code: 'VALIDATION_FAILED', message: 'Uploaded bytes do not match declared checksum.' });
+    }
+
     await putPrivateObject(
       'quarantine',
       asset.bucketKey,
@@ -57,7 +78,6 @@ export async function PUT(
       asset.declaredMimeType ?? 'application/octet-stream'
     );
 
-    const actualSha = sha256Hex(buf);
     await db.mediaAsset.update({
       where: { id: asset.id },
       data: {

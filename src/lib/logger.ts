@@ -20,7 +20,6 @@ const REDACTED_KEYS = new Set([
   's3secretaccesskey',
   'diuoidcclientsecret',
   'mfatotpsecretref',
-  'mfatotpsecretrf',
   'storageobjectref',
   'rawstudentid',
   'evidencereferences',
@@ -31,25 +30,45 @@ const REDACTED_KEYS = new Set([
 
 const REDACTED_SUBSTRING = /password|secret|token|cookie|authorization|credential|privatekey|apikey|rawstudentid/i;
 
-function redactValue(key: string, val: unknown): unknown {
+function scrubStringSecrets(text: string): string {
+  return text
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)@/gi, '$1[REDACTED]@')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
+}
+
+function redactValue(key: string, val: unknown, seen: WeakSet<object>): unknown {
   if (REDACTED_KEYS.has(key.toLowerCase()) || REDACTED_SUBSTRING.test(key)) {
     return '[REDACTED]';
   }
+  if (typeof val === 'string') {
+    return scrubStringSecrets(val);
+  }
   if (Array.isArray(val)) {
+    if (seen.has(val)) return '[Circular]';
+    seen.add(val);
     return val.map((item) =>
-      typeof item === 'object' && item !== null ? redactObject(item as Record<string, unknown>) : item
+      typeof item === 'object' && item !== null
+        ? redactObject(item as Record<string, unknown>, seen)
+        : typeof item === 'string'
+          ? scrubStringSecrets(item)
+          : item
     );
   }
   if (typeof val === 'object' && val !== null) {
-    return redactObject(val as Record<string, unknown>);
+    return redactObject(val as Record<string, unknown>, seen);
   }
   return val;
 }
 
-export function redactObject(obj: Record<string, unknown>): Record<string, unknown> {
+export function redactObject(
+  obj: Record<string, unknown>,
+  seen: WeakSet<object> = new WeakSet()
+): Record<string, unknown> {
+  if (seen.has(obj)) return { circular: '[Circular]' };
+  seen.add(obj);
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
-    out[k] = redactValue(k, v);
+    out[k] = redactValue(k, v, seen);
   }
   return out;
 }

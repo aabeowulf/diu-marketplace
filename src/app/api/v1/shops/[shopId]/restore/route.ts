@@ -8,6 +8,7 @@ import { ApiException } from '@/lib/errors';
 import { toShopManagementDto } from '@/domain/catalogue/projections';
 import { makeEtag } from '@/lib/crypto';
 import { enqueueOutboxEvent } from '@/domain/outbox/worker';
+import { activeEligibilityWhere } from '@/domain/shop/lifecycle';
 
 /**
  * POST /api/v1/shops/{shopId}/restore — restoreShop (WF-11)
@@ -36,7 +37,7 @@ export async function POST(
     }
 
     const elig = await db.eligibilityCase.findFirst({
-      where: { accountId: auth.accountId, isCurrent: true, caseStatus: 'ELIGIBLE' },
+      where: { accountId: auth.accountId, ...activeEligibilityWhere() },
     });
     if (!elig) {
       throw new ApiException({ status: 403, code: 'ELIGIBILITY_REQUIRED', message: 'Current DIU eligibility required to restore shop.' });

@@ -3,8 +3,11 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import yaml from 'js-yaml';
-import { hashPassword, signCursor, verifyCursor, verifyPassword } from '../../src/lib/crypto';
+import { NextRequest } from 'next/server';
+import { hashPassword, requireValidIfMatchVersion, signCursor, verifyCursor, verifyPassword } from '../../src/lib/crypto';
+import { parseStrictJson } from '../../src/lib/envelope';
 import { getConfig, validateProductionEnvironment } from '../../src/lib/env';
+import { ApiException } from '../../src/lib/errors';
 import { redactObject } from '../../src/lib/logger';
 import {
   canTransitionShopStatus,
@@ -214,5 +217,115 @@ describe('Domain Security, Validation & State Rules', () => {
     assert.equal(redacted.smtpPass, '[REDACTED]');
     assert.equal(redacted.s3SecretAccessKey, '[REDACTED]');
     assert.equal(redacted.bearerToken, '[REDACTED]');
+  });
+
+  it('rejects malformed password hashes, invalid If-Match headers, oversized JSON bodies, and unsafe prod configs', async () => {
+    // Malformed scrypt hashes with non-hex or <16-byte keys must fail closed (never zero-byte timingSafeEqual pass)
+    assert.equal(await verifyPassword('anything', 'scrypt$salt$zz'), false);
+    assert.equal(await verifyPassword('anything', 'scrypt$salt$00'), false);
+    assert.equal(await verifyPassword('', 'scrypt$salt$00'), false);
+
+    // Invalid If-Match header format must fail closed with 412
+    assert.equal(requireValidIfMatchVersion(null), null);
+    assert.equal(requireValidIfMatchVersion('"v3"'), BigInt(3));
+    assert.throws(
+      () => requireValidIfMatchVersion('not-a-version'),
+      (err: unknown) => err instanceof ApiException && err.status === 412 && err.code === 'ETAG_MISMATCH'
+    );
+
+    // redactObject handles circular references and scrubs embedded credentials/bearer tokens in error strings
+    const circular: Record<string, unknown> = {
+      msg: 'Failed connecting to https://admin:supersecret@db.internal:5432/app with Bearer tok_secret_123',
+    };
+    circular.self = circular;
+    const scrubbed = redactObject(circular);
+    assert.deepEqual(scrubbed.self, { circular: '[Circular]' });
+    assert.equal(String(scrubbed.msg).includes('supersecret'), false);
+    assert.equal(String(scrubbed.msg).includes('tok_secret_123'), false);
+
+    // Streaming >128 KB JSON payload without Content-Length must reject 413
+    const largePayload = JSON.stringify({ data: 'x'.repeat(140_000) });
+    const streamReq = new NextRequest(new URL('http://localhost:3000/api/v1/shops'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(largePayload));
+          controller.close();
+        },
+      }),
+      duplex: 'half',
+    } as unknown as ConstructorParameters<typeof NextRequest>[1]);
+    await assert.rejects(
+      () => parseStrictJson(streamReq),
+      (err: unknown) => err instanceof ApiException && err.status === 413
+    );
+
+    // validateProductionEnvironment enforces S3 secret, CLAMAV_HOST, SMTP creds, and OIDC config when enabled
+    const envKeys = [
+      'NODE_ENV',
+      'USE_PGLITE',
+      'DATABASE_URL',
+      'APP_URL',
+      'SESSION_SECRET',
+      'CSRF_SECRET',
+      'RATE_LIMIT_BACKEND',
+      'REDIS_URL',
+      'MEDIA_STORAGE_BACKEND',
+      'S3_ENDPOINT',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY',
+      'MEDIA_SCANNER_MODE',
+      'CLAMAV_HOST',
+      'EMAIL_ADAPTER_MODE',
+      'SMTP_HOST',
+      'SMTP_USER',
+      'SMTP_PASS',
+      'DIU_OIDC_ENABLED',
+      'DIU_OIDC_ISSUER',
+      'DIU_OIDC_CLIENT_ID',
+      'DIU_OIDC_CLIENT_SECRET',
+      'DIU_OIDC_REDIRECT_URI',
+    ] as const;
+    const backup = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+    try {
+      Object.assign(process.env, {
+        NODE_ENV: 'production',
+        USE_PGLITE: 'false',
+        DATABASE_URL: 'postgresql://prod:prod@db.campus.local:5432/diu?sslmode=require',
+        APP_URL: 'https://marketplace.diu.edu.bd',
+        SESSION_SECRET: 'a'.repeat(32),
+        CSRF_SECRET: 'b'.repeat(32),
+        RATE_LIMIT_BACKEND: 'redis',
+        REDIS_URL: 'rediss://redis.campus.local:6379',
+        MEDIA_STORAGE_BACKEND: 's3',
+        S3_ENDPOINT: 'https://s3.campus.local',
+        S3_ACCESS_KEY_ID: 'prod-access-key',
+        S3_SECRET_ACCESS_KEY: 'diu_staging_minio_secret_key',
+        MEDIA_SCANNER_MODE: 'clamav',
+        EMAIL_ADAPTER_MODE: 'smtp',
+        SMTP_HOST: 'smtp.diu.edu.bd',
+        SMTP_USER: 'mailer',
+        SMTP_PASS: 'staging-only-smtp-pass',
+        DIU_OIDC_ENABLED: 'true',
+        DIU_OIDC_ISSUER: 'http://insecure.example.invalid',
+        DIU_OIDC_CLIENT_ID: '',
+        DIU_OIDC_CLIENT_SECRET: '',
+        DIU_OIDC_REDIRECT_URI: 'http://insecure.example.invalid/cb',
+      });
+      delete process.env.CLAMAV_HOST;
+      const check = validateProductionEnvironment();
+      assert.equal(check.valid, false);
+      assert.ok(check.errors.some((e) => e.includes('S3_SECRET_ACCESS_KEY')));
+      assert.ok(check.errors.some((e) => e.includes('CLAMAV_HOST')));
+      assert.ok(check.errors.some((e) => e.includes('SMTP_USER and SMTP_PASS')));
+      assert.ok(check.errors.some((e) => e.includes('DIU_OIDC_ISSUER')));
+      assert.ok(check.errors.some((e) => e.includes('DIU_OIDC_CLIENT_ID')));
+    } finally {
+      Object.entries(backup).forEach(([k, v]) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      });
+    }
   });
 });

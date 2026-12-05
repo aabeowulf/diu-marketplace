@@ -176,17 +176,45 @@ export function validateProductionEnvironment(): ProductionEnvCheckResult {
   }
   if (cfg.mediaStorageBackend !== 's3' || !cfg.s3Endpoint || !cfg.s3AccessKeyId || !cfg.s3SecretAccessKey) {
     errors.push('MEDIA_STORAGE_BACKEND=s3 with S3 credentials is required in production.');
-  } else if (cfg.s3AccessKeyId === 'diu_staging_minio') {
-    errors.push('S3_ACCESS_KEY_ID must not use local staging defaults.');
+  } else {
+    if (cfg.s3AccessKeyId === 'diu_staging_minio') {
+      errors.push('S3_ACCESS_KEY_ID must not use local staging defaults.');
+    }
+    if (
+      cfg.s3SecretAccessKey === 'diu_staging_minio_secret_key' ||
+      weakMarkers.some((m) => cfg.s3SecretAccessKey.includes(m))
+    ) {
+      errors.push('S3_SECRET_ACCESS_KEY must not use staging defaults or placeholders.');
+    }
   }
   if (cfg.mediaScannerMode !== 'clamav') {
     errors.push('MEDIA_SCANNER_MODE must be "clamav" in production.');
+  } else if (!process.env.CLAMAV_HOST || process.env.CLAMAV_HOST.includes('example.invalid')) {
+    errors.push('CLAMAV_HOST must be explicitly set when MEDIA_SCANNER_MODE=clamav.');
   }
   if (cfg.emailAdapterMode !== 'smtp' || !cfg.smtpHost || cfg.smtpHost.includes('example.invalid')) {
     errors.push('EMAIL_ADAPTER_MODE=smtp with valid SMTP_HOST is required in production.');
+  } else if (
+    weakMarkers.some((m) => cfg.smtpUser.includes(m)) ||
+    weakMarkers.some((m) => cfg.smtpPass.includes(m))
+  ) {
+    errors.push('SMTP_USER and SMTP_PASS must not contain placeholder values.');
   }
   if (!cfg.diuOidcEnabled) {
     warnings.push('DIU_OIDC_ENABLED is false; local auth adapter remains active pending institutional OIDC approval.');
+  } else {
+    if (!cfg.diuOidcIssuer.startsWith('https://') || cfg.diuOidcIssuer.includes('example.invalid')) {
+      errors.push('DIU_OIDC_ISSUER must be an explicit HTTPS issuer origin when DIU_OIDC_ENABLED=true.');
+    }
+    if (!cfg.diuOidcClientId || weakMarkers.some((m) => cfg.diuOidcClientId.includes(m))) {
+      errors.push('DIU_OIDC_CLIENT_ID must be configured cleanly when DIU_OIDC_ENABLED=true.');
+    }
+    if (!cfg.diuOidcClientSecret || weakMarkers.some((m) => cfg.diuOidcClientSecret.includes(m))) {
+      errors.push('DIU_OIDC_CLIENT_SECRET must be configured cleanly when DIU_OIDC_ENABLED=true.');
+    }
+    if (!cfg.diuOidcRedirectUri.startsWith('https://') || cfg.diuOidcRedirectUri.includes('example.invalid')) {
+      errors.push('DIU_OIDC_REDIRECT_URI must be an HTTPS callback URL when DIU_OIDC_ENABLED=true.');
+    }
   }
 
   return { valid: errors.length === 0, errors, warnings };

@@ -139,6 +139,8 @@ services:
       target: runner
     container_name: diu-staging-worker
     profiles: ["app"]
+    healthcheck:
+      disable: true
     depends_on:
       postgres:
         condition: service_healthy

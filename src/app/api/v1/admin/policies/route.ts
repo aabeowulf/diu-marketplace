@@ -4,12 +4,17 @@ import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireAdminCapability } from '@/lib/auth/session';
 import { buildPageResult, parsePaginationParams } from '@/lib/pagination';
+import { parseEnumParam } from '@/lib/validation/parse';
 
 export async function GET(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
     await requireAdminCapability(req, 'policy:manage');
-    const scope = req.nextUrl.searchParams.get('scope') as PolicyScopeType | null;
+    const scope = parseEnumParam(
+      req.nextUrl.searchParams.get('scope'),
+      ['GLOBAL', 'SHOP_CATEGORY', 'PRODUCT_CATEGORY'] as const,
+      'scope'
+    ) as PolicyScopeType | undefined;
     const { limit, offset } = parsePaginationParams(req, 'listPlatformPolicies');
 
     const db = getDb();

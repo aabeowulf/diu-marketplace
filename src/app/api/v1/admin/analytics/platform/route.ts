@@ -9,6 +9,10 @@ export async function GET(req: NextRequest) {
     await requireAdminCapability(req, 'analytics:platform');
     const db = getDb();
 
+    const thirtyDaysAgo = new Date();
+    thirtyDaysAgo.setUTCDate(thirtyDaysAgo.getUTCDate() - 30);
+    thirtyDaysAgo.setUTCHours(0, 0, 0, 0);
+
     const [
       totalAccounts,
       eligibleAccounts,
@@ -16,7 +20,7 @@ export async function GET(req: NextRequest) {
       publishedProducts,
       openModerationCases,
       pendingEligibilityCases,
-      shopAggregates,
+      aggSum,
     ] = await Promise.all([
       db.account.count({ where: { accountStatus: 'ACTIVE' } }),
       db.eligibilityCase.count({ where: { isCurrent: true, caseStatus: 'ELIGIBLE' } }),
@@ -24,17 +28,21 @@ export async function GET(req: NextRequest) {
       db.product.count({ where: { productStatus: 'PUBLISHED' } }),
       db.moderationCase.count({ where: { caseStatus: { in: ['QUEUED', 'IN_REVIEW', 'ESCALATED', 'APPEALED'] } } }),
       db.eligibilityCase.count({ where: { caseStatus: { in: ['SUBMITTED', 'PENDING', 'EXCEPTION_REVIEW'] } } }),
-      db.shopDailyAggregate.findMany({ orderBy: { metricDay: 'desc' }, take: 30 }),
+      db.shopDailyAggregate.aggregate({
+        _sum: {
+          shopViewCount: true,
+          productViewCount: true,
+          contactClickCount: true,
+        },
+        where: { metricDay: { gte: thirtyDaysAgo } },
+      }),
     ]);
 
-    const totals = shopAggregates.reduce(
-      (acc, r) => ({
-        shopViews: acc.shopViews + Number(r.shopViewCount),
-        productViews: acc.productViews + Number(r.productViewCount),
-        contactClicks: acc.contactClicks + Number(r.contactClickCount),
-      }),
-      { shopViews: 0, productViews: 0, contactClicks: 0 }
-    );
+    const totals = {
+      shopViews: Number(aggSum._sum.shopViewCount ?? 0),
+      productViews: Number(aggSum._sum.productViewCount ?? 0),
+      contactClicks: Number(aggSum._sum.contactClickCount ?? 0),
+    };
 
     return jsonSuccess(
       {

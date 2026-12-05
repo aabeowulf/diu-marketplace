@@ -4,7 +4,7 @@ import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireAuth } from '@/lib/auth/session';
 import { validateRequestBody } from '@/lib/validation/parse';
 import { AddMyEmailRequestSchema } from '@/lib/validation/schemas';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { generateOpaqueToken, sha256Hex } from '@/lib/crypto';
 import { ApiException } from '@/lib/errors';
 
@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
     const auth = await requireAuth(req);
-    checkRateLimit(req, 'auth', auth.accountId);
+    await checkRateLimitDistributed(req, 'auth', auth.accountId);
     const body = await validateRequestBody(req, AddMyEmailRequestSchema);
     const db = getDb();
     const normalized = body.email.trim().toLowerCase();

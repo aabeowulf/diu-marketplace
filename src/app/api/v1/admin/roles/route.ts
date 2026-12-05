@@ -17,12 +17,17 @@ export async function GET(req: NextRequest) {
         orderBy: { roleKey: 'asc' },
       }),
       db.adminRoleAssignment.findMany({
-        where: { revokedAt: null },
+        where: {
+          revokedAt: null,
+          OR: [{ validUntil: null }, { validUntil: { gt: new Date() } }],
+          adminRole: { isActive: true },
+        },
         include: {
           account: { select: { id: true, displayName: true } },
           adminRole: { select: { roleKey: true, roleName: true } },
         },
         orderBy: { assignedAt: 'desc' },
+        take: 100,
       }),
     ]);
 

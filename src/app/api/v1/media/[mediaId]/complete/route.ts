@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
-import { requireAuth } from '@/lib/auth/session';
+import { requireAuth, requireShopRole } from '@/lib/auth/session';
 import { assertUuid, validateRequestBody } from '@/lib/validation/parse';
 import { CompleteMediaUploadRequestSchema } from '@/lib/validation/schemas';
 import { ApiException } from '@/lib/errors';
@@ -32,6 +32,9 @@ export async function POST(
     const asset = await db.mediaAsset.findUnique({ where: { id: mediaId } });
     if (!asset) {
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Media asset not found.' });
+    }
+    if (asset.shopId) {
+      await requireShopRole(req, asset.shopId, ['OWNER', 'MANAGER', 'EDITOR']);
     }
 
     const processed = await runMediaSafetyPipeline({

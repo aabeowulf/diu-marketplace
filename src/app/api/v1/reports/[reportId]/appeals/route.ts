@@ -49,6 +49,13 @@ export async function POST(
     if (!modCase) {
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Moderation case not found.' });
     }
+    if (modCase.caseStatus !== 'ACTIONED' && modCase.caseStatus !== 'ESCALATED') {
+      throw new ApiException({
+        status: 409,
+        code: 'CONFLICT',
+        message: `Moderation case in status ${modCase.caseStatus} is not eligible for appeal.`,
+      });
+    }
 
     // Verify appellant is affected shop owner/manager or case target owner
     let authorized = false;

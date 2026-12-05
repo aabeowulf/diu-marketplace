@@ -6,6 +6,7 @@ import { assertUuid, validateRequestBody } from '@/lib/validation/parse';
 import { ApplyModerationActionRequestSchema } from '@/lib/validation/schemas';
 import { checkIdempotency } from '@/lib/idempotency';
 import { ApiException } from '@/lib/errors';
+import { applyModerationTargetAction } from '@/domain/shop/lifecycle';
 
 export async function POST(
   req: NextRequest,
@@ -49,45 +50,15 @@ export async function POST(
     }
 
     const action = await db.$transaction(async (tx) => {
-      // Apply enforcement to target entity cleanly
-      if (['HIDE', 'RESTRICT', 'REMOVE'].includes(body.actionType)) {
-        if (modCase.targetShopId) {
-          await tx.shop.update({
-            where: { id: modCase.targetShopId },
-            data: { shopStatus: 'SUSPENDED', rowVersion: { increment: 1 } },
-          });
-        } else if (modCase.targetProductId) {
-          await tx.product.update({
-            where: { id: modCase.targetProductId },
-            data: {
-              productStatus: body.actionType === 'REMOVE' ? 'ARCHIVED' : 'DRAFT',
-              rowVersion: { increment: 1 },
-            },
-          });
-        } else if (modCase.targetContactMethodId) {
-          await tx.shopContactMethod.update({
-            where: { id: modCase.targetContactMethodId },
-            data: { isPublic: false, validationStatus: 'REVOKED' },
-          });
-        } else if (modCase.targetMediaAssetId) {
-          await tx.mediaAsset.update({
-            where: { id: modCase.targetMediaAssetId },
-            data: { assetStatus: 'REJECTED' },
-          });
-        }
-      } else if (body.actionType === 'RESTORE') {
-        if (modCase.targetShopId) {
-          await tx.shop.update({
-            where: { id: modCase.targetShopId },
-            data: { shopStatus: 'PUBLISHED', rowVersion: { increment: 1 } },
-          });
-        } else if (modCase.targetProductId) {
-          await tx.product.update({
-            where: { id: modCase.targetProductId },
-            data: { productStatus: 'PUBLISHED', rowVersion: { increment: 1 } },
-          });
-        }
+      const currentCase = await tx.moderationCase.findUnique({ where: { id: caseId } });
+      if (!currentCase) {
+        throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Moderation case not found.' });
       }
+      if (currentCase.caseStatus === 'CLOSED' || currentCase.caseStatus === 'DISMISSED') {
+        throw new ApiException({ status: 409, code: 'TRANSITION_ALREADY_COMPLETED', message: 'Moderation case is already closed.' });
+      }
+
+      await applyModerationTargetAction(tx, currentCase, body.actionType, body.targetVersion);
 
       const created = await tx.moderationAction.create({
         data: {

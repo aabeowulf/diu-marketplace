@@ -5,6 +5,7 @@ import { requireAuth } from '@/lib/auth/session';
 import { assertUuid, validateRequestBody } from '@/lib/validation/parse';
 import { ConfirmEmailVerificationRequestSchema } from '@/lib/validation/schemas';
 import { sha256Hex } from '@/lib/crypto';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { ApiException } from '@/lib/errors';
 
 /**
@@ -18,6 +19,7 @@ export async function POST(
   const requestId = resolveRequestId(req);
   try {
     const auth = await requireAuth(req);
+    await checkRateLimitDistributed(req, 'auth', auth.accountId);
     const { emailId } = await context.params;
     assertUuid(emailId, 'emailId');
     const body = await validateRequestBody(req, ConfirmEmailVerificationRequestSchema);
@@ -30,24 +32,38 @@ export async function POST(
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Email not found.' });
     }
 
+    const latestPending = await db.emailVerificationChallenge.findFirst({
+      where: { accountEmailId: emailRow.id, consumedAt: null },
+      orderBy: { createdAt: 'desc' },
+    });
+
     const challenge = await db.emailVerificationChallenge.findUnique({
       where: { tokenHash: sha256Hex(body.token) },
     });
     if (!challenge || challenge.accountEmailId !== emailRow.id) {
+      if (latestPending) {
+        await db.emailVerificationChallenge.update({
+          where: { id: latestPending.id },
+          data: { attemptCount: { increment: 1 } },
+        });
+      }
       throw new ApiException({ status: 400, code: 'BAD_REQUEST', message: 'Invalid verification token.' });
     }
-    if (challenge.consumedAt || challenge.expiresAt <= new Date()) {
-      throw new ApiException({ status: 410, code: 'GONE', message: 'Verification token expired or already used.' });
+    if (challenge.consumedAt || challenge.expiresAt <= new Date() || challenge.attemptCount >= 10) {
+      throw new ApiException({ status: 410, code: 'GONE', message: 'Verification token expired or exhausted.' });
     }
 
-    const hasPrimary = await db.accountEmail.findFirst({
-      where: { accountId: auth.accountId, isPrimary: true, verificationStatus: 'VERIFIED' },
-    });
-
     const updated = await db.$transaction(async (tx) => {
-      await tx.emailVerificationChallenge.update({
-        where: { id: challenge.id },
+      await tx.$queryRaw`SELECT id FROM account WHERE id = ${auth.accountId}::uuid FOR UPDATE`;
+      const claim = await tx.emailVerificationChallenge.updateMany({
+        where: { id: challenge.id, consumedAt: null },
         data: { consumedAt: new Date() },
+      });
+      if (claim.count === 0) {
+        throw new ApiException({ status: 410, code: 'GONE', message: 'Verification token already used.' });
+      }
+      const hasPrimary = await tx.accountEmail.findFirst({
+        where: { accountId: auth.accountId, isPrimary: true, verificationStatus: 'VERIFIED' },
       });
       return tx.accountEmail.update({
         where: { id: emailRow.id },

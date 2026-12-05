@@ -6,6 +6,7 @@ import { assertUuid, validateRequestBody } from '@/lib/validation/parse';
 import { DecideModerationAppealRequestSchema } from '@/lib/validation/schemas';
 import { checkIdempotency } from '@/lib/idempotency';
 import { ApiException } from '@/lib/errors';
+import { applyModerationTargetAction } from '@/domain/shop/lifecycle';
 
 export async function POST(
   req: NextRequest,
@@ -50,8 +51,8 @@ export async function POST(
     }
 
     const updated = await db.$transaction(async (tx) => {
-      const next = await tx.moderationAppeal.update({
-        where: { id: appealId },
+      const claim = await tx.moderationAppeal.updateMany({
+        where: { id: appealId, appealStatus: { in: ['SUBMITTED', 'IN_REVIEW'] } },
         data: {
           appealStatus: body.outcome,
           reviewedByAccountId: auth.accountId,
@@ -59,15 +60,16 @@ export async function POST(
           decidedAt: new Date(),
         },
       });
+      if (claim.count === 0) {
+        throw new ApiException({ status: 409, code: 'TRANSITION_ALREADY_COMPLETED', message: 'Appeal already decided.' });
+      }
+      const next = await tx.moderationAppeal.findUniqueOrThrow({ where: { id: appealId } });
       await tx.moderationCase.update({
         where: { id: appeal.moderationCaseId },
         data: { caseStatus: 'CLOSED', closedAt: new Date() },
       });
-      if (body.outcome === 'OVERTURNED' && appeal.moderationCase.targetShopId) {
-        await tx.shop.update({
-          where: { id: appeal.moderationCase.targetShopId },
-          data: { shopStatus: 'PUBLISHED', rowVersion: { increment: 1 } },
-        });
+      if (body.outcome === 'OVERTURNED') {
+        await applyModerationTargetAction(tx, appeal.moderationCase, 'RESTORE');
       }
       await appendAuditEvent(tx, {
         actorType: 'ACCOUNT',

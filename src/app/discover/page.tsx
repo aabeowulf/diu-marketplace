@@ -33,6 +33,7 @@ function DiscoverContent() {
   const [sort, setSort] = useState(sp.get('sort') ?? 'newest');
 
   const [products, setProducts] = useState<PublicProductSummaryDTO[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [tags, setTags] = useState<TagItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -47,24 +48,44 @@ function DiscoverContent() {
         setCategories(cats.data);
         setTags(tgs.data);
       })
-      .catch(() => {});
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : 'Unable to load filter options.');
+      });
   }, []);
 
-  async function fetchProducts() {
-    setLoading(true);
+  async function fetchProducts(override?: {
+    q: string;
+    category: string;
+    tag: string;
+    priceMode: string;
+    sort: string;
+    cursor?: string;
+    append?: boolean;
+  }) {
+    const activeQ = override ? override.q : q;
+    const activeCat = override ? override.category : category;
+    const activeTag = override ? override.tag : tag;
+    const activePrice = override ? override.priceMode : priceMode;
+    const activeSort = override ? override.sort : sort;
+
+    if (!override?.append) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const params = new URLSearchParams();
-      if (q.trim()) params.set('q', q.trim());
-      if (category) params.set('category', category);
-      if (tag) params.set('tag', tag);
-      if (priceMode) params.set('priceMode', priceMode);
-      if (sort) params.set('sort', sort);
+      if (activeQ.trim()) params.set('q', activeQ.trim());
+      if (activeCat) params.set('category', activeCat);
+      if (activeTag) params.set('tag', activeTag);
+      if (activePrice) params.set('priceMode', activePrice);
+      if (activeSort) params.set('sort', activeSort);
+      if (override?.cursor) params.set('cursor', override.cursor);
       params.set('limit', '24');
       const res = await apiRequest<PublicProductSummaryDTO[]>(
         `/api/v1/products?${params.toString()}`
       );
-      setProducts(res.data);
+      setProducts((prev) => (override?.append ? [...prev, ...res.data] : res.data));
+      setNextCursor(res.page?.hasMore ? res.page.nextCursor : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load marketplace listings.');
     } finally {
@@ -73,7 +94,25 @@ function DiscoverContent() {
   }
 
   useEffect(() => {
-    void Promise.resolve().then(() => fetchProducts());
+    const nextQ = sp.get('q') ?? '';
+    const nextCategory = sp.get('category') ?? '';
+    const nextTag = sp.get('tag') ?? '';
+    const nextPriceMode = sp.get('priceMode') ?? '';
+    const nextSort = sp.get('sort') ?? 'newest';
+    void Promise.resolve().then(() => {
+      setQ(nextQ);
+      setCategory(nextCategory);
+      setTag(nextTag);
+      setPriceMode(nextPriceMode);
+      setSort(nextSort);
+      return fetchProducts({
+        q: nextQ,
+        category: nextCategory,
+        tag: nextTag,
+        priceMode: nextPriceMode,
+        sort: nextSort,
+      });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sp]);
 
@@ -162,7 +201,7 @@ function DiscoverContent() {
         {loading ? (
           <LoadingSkeleton rows={4} />
         ) : error ? (
-          <ErrorState message={error} onRetry={fetchProducts} />
+          <ErrorState message={error} onRetry={() => fetchProducts()} />
         ) : products.length === 0 ? (
           <EmptyState
             title="No matching listings found"
@@ -175,6 +214,7 @@ function DiscoverContent() {
                   setCategory('');
                   setTag('');
                   setPriceMode('');
+                  setSort('newest');
                   router.push('/discover');
                 }}
               >
@@ -183,11 +223,33 @@ function DiscoverContent() {
             }
           />
         ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {products.map((p) => (
-              <ProductCard key={p.id} product={p} />
-            ))}
-          </div>
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {products.map((p) => (
+                <ProductCard key={p.id} product={p} />
+              ))}
+            </div>
+            {nextCursor && (
+              <div className="mt-6 flex justify-center">
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    fetchProducts({
+                      q,
+                      category,
+                      tag,
+                      priceMode,
+                      sort,
+                      cursor: nextCursor,
+                      append: true,
+                    })
+                  }
+                >
+                  Load more listings
+                </Button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

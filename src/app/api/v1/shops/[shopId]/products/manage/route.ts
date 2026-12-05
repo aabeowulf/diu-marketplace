@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireShopRole } from '@/lib/auth/session';
-import { assertUuid } from '@/lib/validation/parse';
+import { assertUuid, parseEnumParam } from '@/lib/validation/parse';
 import { buildPageResult, parsePaginationParams } from '@/lib/pagination';
 import { toProductManagementDto } from '@/domain/catalogue/projections';
 
@@ -17,7 +17,11 @@ export async function GET(
     assertUuid(shopId, 'shopId');
     await requireShopRole(req, shopId, ['OWNER', 'MANAGER', 'EDITOR']);
 
-    const status = req.nextUrl.searchParams.get('status') as ProductStatus | null;
+    const status = parseEnumParam(
+      req.nextUrl.searchParams.get('status'),
+      ['DRAFT', 'PUBLISHED', 'ARCHIVED'] as const,
+      'status'
+    ) as ProductStatus | undefined;
     const db = getDb();
     const { limit, offset } = parsePaginationParams(req, `listManagedProducts:${shopId}`);
 

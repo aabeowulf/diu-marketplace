@@ -31,8 +31,8 @@ export async function POST(
     }
 
     const cancelled = await db.$transaction(async (tx) => {
-      const next = await tx.shopOwnershipTransfer.update({
-        where: { id: transferId },
+      const claim = await tx.shopOwnershipTransfer.updateMany({
+        where: { id: transferId, shopId, transferStatus: 'PENDING' },
         data: {
           transferStatus: 'CANCELLED',
           cancelReason: body.reason ?? null,
@@ -40,6 +40,14 @@ export async function POST(
           rowVersion: { increment: 1 },
         },
       });
+      if (claim.count === 0) {
+        throw new ApiException({
+          status: 409,
+          code: 'TRANSITION_ALREADY_COMPLETED',
+          message: 'Transfer is no longer pending.',
+        });
+      }
+      const next = await tx.shopOwnershipTransfer.findUniqueOrThrow({ where: { id: transferId } });
       await appendAuditEvent(tx, {
         actorType: 'ACCOUNT',
         actorAccountId: auth.accountId,

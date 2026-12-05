@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { ensurePgliteMigrated, getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { validateRequestBody } from '@/lib/validation/parse';
 import { PasswordResetConfirmSchema } from '@/lib/validation/schemas';
 import { hashPassword, sha256Hex } from '@/lib/crypto';
@@ -11,7 +12,7 @@ import { appendAuditEvent } from '@/lib/auth/session';
 export async function POST(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
-    checkRateLimit(req, 'auth');
+    await checkRateLimitDistributed(req, 'auth');
     await ensurePgliteMigrated();
     const body = await validateRequestBody(req, PasswordResetConfirmSchema);
     const db = getDb();
@@ -22,11 +23,20 @@ export async function POST(req: NextRequest) {
     });
 
     const cred = emailRow?.account.localCredential;
+    const providedHash = sha256Hex(body.token);
+    const hashMatches =
+      Boolean(cred?.passwordResetHash) &&
+      cred!.passwordResetHash!.length === providedHash.length &&
+      crypto.timingSafeEqual(
+        Buffer.from(cred!.passwordResetHash!, 'utf8'),
+        Buffer.from(providedHash, 'utf8')
+      );
+
     if (
       !emailRow ||
+      emailRow.verificationStatus !== 'VERIFIED' ||
       !cred ||
-      !cred.passwordResetHash ||
-      cred.passwordResetHash !== sha256Hex(body.token) ||
+      !hashMatches ||
       !cred.passwordResetExpires ||
       cred.passwordResetExpires <= new Date()
     ) {
@@ -39,14 +49,25 @@ export async function POST(req: NextRequest) {
 
     const newHash = await hashPassword(body.newPassword);
     await db.$transaction(async (tx) => {
-      await tx.accountLocalCredential.update({
-        where: { accountId: emailRow.accountId },
+      const claim = await tx.accountLocalCredential.updateMany({
+        where: {
+          accountId: emailRow.accountId,
+          passwordResetHash: providedHash,
+          passwordResetExpires: { gt: new Date() },
+        },
         data: {
           passwordHash: newHash,
           passwordResetHash: null,
           passwordResetExpires: null,
         },
       });
+      if (claim.count === 0) {
+        throw new ApiException({
+          status: 400,
+          code: 'BAD_REQUEST',
+          message: 'Invalid or expired password reset token.',
+        });
+      }
       // Revoke existing sessions on password change
       await tx.authSession.updateMany({
         where: { accountId: emailRow.accountId, revokedAt: null },

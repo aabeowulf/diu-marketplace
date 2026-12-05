@@ -4,14 +4,23 @@ import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireAdminCapability } from '@/lib/auth/session';
 import { buildPageResult, parsePaginationParams } from '@/lib/pagination';
+import { parseEnumParam } from '@/lib/validation/parse';
 
 export async function GET(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
     await requireAdminCapability(req, 'moderation:read');
     const sp = req.nextUrl.searchParams;
-    const status = sp.get('status') as ModerationCaseStatus | null;
-    const severity = sp.get('severity') as ModerationPriority | null;
+    const status = parseEnumParam(
+      sp.get('status'),
+      ['QUEUED', 'IN_REVIEW', 'ACTIONED', 'DISMISSED', 'ESCALATED', 'APPEALED', 'CLOSED'] as const,
+      'status'
+    ) as ModerationCaseStatus | undefined;
+    const severity = parseEnumParam(
+      sp.get('severity'),
+      ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] as const,
+      'severity'
+    ) as ModerationPriority | undefined;
     const { limit, offset } = parsePaginationParams(req, 'listModerationCases');
 
     const db = getDb();

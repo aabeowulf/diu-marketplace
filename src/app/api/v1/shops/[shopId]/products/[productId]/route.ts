@@ -1,13 +1,12 @@
-import { Prisma } from '@prisma/client';
 import { NextRequest } from 'next/server';
 import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { appendAuditEvent, requireShopRole } from '@/lib/auth/session';
 import { assertUuid, validateRequestBody } from '@/lib/validation/parse';
 import { UpdateProductDraftRequestSchema } from '@/lib/validation/schemas';
-import { makeEtag, parseIfMatchVersion } from '@/lib/crypto';
+import { makeEtag, requireValidIfMatchVersion } from '@/lib/crypto';
 import { ApiException } from '@/lib/errors';
-import { toProductManagementDto } from '@/domain/catalogue/projections';
+import { syncProductChildRecords, toProductManagementDto } from '@/domain/catalogue/projections';
 
 export async function GET(
   req: NextRequest,
@@ -56,8 +55,8 @@ export async function PATCH(
 
     const db = getDb();
     const product = await db.product.findFirst({ where: { id: productId, shopId } });
-    if (!product) {
-      throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Product not found.' });
+    if (!product || product.productStatus === 'ARCHIVED') {
+      throw new ApiException({ status: product ? 409 : 404, code: product ? 'CONFLICT' : 'NOT_FOUND', message: product ? 'Archived products cannot be edited.' : 'Product not found.' });
     }
 
     // WF-03: Editor cannot directly edit a PUBLISHED product — must submit a ProductRevision
@@ -69,9 +68,16 @@ export async function PATCH(
       });
     }
 
-    const ifMatch = parseIfMatchVersion(req.headers.get('if-match'));
+    const ifMatch = requireValidIfMatchVersion(req.headers.get('if-match'));
     if (ifMatch !== null && ifMatch !== product.rowVersion) {
       throw new ApiException({ status: 412, code: 'ETAG_MISMATCH', message: 'Stale product version.' });
+    }
+
+    if (body.categoryId !== undefined) {
+      const cat = await db.productCategory.findUnique({ where: { id: body.categoryId } });
+      if (!cat || cat.categoryStatus !== 'ACTIVE') {
+        throw new ApiException({ status: 422, code: 'VALIDATION_FAILED', message: 'Invalid or retired product category.' });
+      }
     }
 
     const nextMode = body.priceMode ?? product.pricingMode;
@@ -90,10 +96,11 @@ export async function PATCH(
     }
 
     if (body.mediaAssetIds?.length) {
+      const uniqueMedia = Array.from(new Set(body.mediaAssetIds));
       const validAssets = await db.mediaAsset.count({
-        where: { id: { in: body.mediaAssetIds }, shopId, assetStatus: 'READY' },
+        where: { id: { in: uniqueMedia }, shopId, assetStatus: 'READY' },
       });
-      if (validAssets !== body.mediaAssetIds.length) {
+      if (validAssets !== uniqueMedia.length) {
         throw new ApiException({
           status: 409,
           code: 'MEDIA_NOT_APPROVED',
@@ -101,6 +108,8 @@ export async function PATCH(
         });
       }
     }
+
+    const targetCategoryId = body.categoryId ?? product.productCategoryId;
 
     const updated = await db.$transaction(async (tx) => {
       await tx.product.update({
@@ -122,46 +131,17 @@ export async function PATCH(
         },
       });
 
-      if (body.variants) {
-        await tx.productVariant.deleteMany({ where: { productId } });
-        for (let i = 0; i < body.variants.length; i++) {
-          const v = body.variants[i]!;
-          await tx.productVariant.create({
-            data: {
-              productId,
-              variantLabel: v.name,
-              optionValues: v.options as Prisma.InputJsonValue,
-              priceOverride: v.price ?? null,
-              displayOrder: i,
-            },
-          });
-        }
-      }
-
-      if (body.tags) {
-        await tx.productTagAssignment.deleteMany({ where: { productId } });
-        const tagRows = await tx.productTag.findMany({
-          where: { tagKey: { in: body.tags }, tagStatus: 'ACTIVE' },
-        });
-        for (const t of tagRows) {
-          await tx.productTagAssignment.create({ data: { productId, productTagId: t.id } });
-        }
-      }
-
-      if (body.mediaAssetIds) {
-        await tx.productMedia.deleteMany({ where: { productId } });
-        for (let i = 0; i < body.mediaAssetIds.length; i++) {
-          await tx.productMedia.create({
-            data: {
-              productId,
-              mediaAssetId: body.mediaAssetIds[i]!,
-              displayOrder: i,
-              altText: (body.title ?? product.title).slice(0, 180),
-              isPrimary: i === 0,
-            },
-          });
-        }
-      }
+      await syncProductChildRecords(tx, {
+        productId,
+        shopId,
+        categoryId: targetCategoryId,
+        productTitle: body.title ?? product.title,
+        replace: true,
+        variants: body.variants,
+        tags: body.tags,
+        mediaAssetIds: body.mediaAssetIds,
+        attributes: body.attributes,
+      });
 
       await appendAuditEvent(tx, {
         actorType: 'ACCOUNT',

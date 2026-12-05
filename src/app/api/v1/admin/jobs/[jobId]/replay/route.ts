@@ -28,10 +28,17 @@ export async function POST(
     }
 
     await db.$transaction(async (tx) => {
-      await tx.jobExecution.update({
-        where: { id: jobId },
+      const claimed = await tx.jobExecution.updateMany({
+        where: { id: jobId, jobStatus: { in: ['DEAD_LETTERED', 'FAILED'] } },
         data: { jobStatus: 'QUEUED', scheduledAt: new Date() },
       });
+      if (claimed.count === 0) {
+        throw new ApiException({
+          status: 409,
+          code: 'JOB_NOT_REPLAYABLE',
+          message: 'Only failed or dead-letter jobs can be replayed.',
+        });
+      }
       if (job.outboxEventId) {
         await tx.outboxEvent.update({
           where: { id: job.outboxEventId },

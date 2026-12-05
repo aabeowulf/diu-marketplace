@@ -63,11 +63,13 @@ export default async function ShopDetailPage({
   // Record privacy-minimized SHOP_VIEW event (no visitor ID/IP/fingerprint)
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
-  await db.shopDailyAggregate.upsert({
-    where: { shopId_metricDay: { shopId: shop.id, metricDay: today } },
-    create: { shopId: shop.id, metricDay: today, shopViewCount: BigInt(1) },
-    update: { shopViewCount: { increment: 1 } },
-  });
+  await db.shopDailyAggregate
+    .upsert({
+      where: { shopId_metricDay: { shopId: shop.id, metricDay: today } },
+      create: { shopId: shop.id, metricDay: today, shopViewCount: BigInt(1) },
+      update: { shopViewCount: { increment: 1 } },
+    })
+    .catch(() => undefined);
 
   const dto = toPublicShopDetail(shop, publishedProducts);
 

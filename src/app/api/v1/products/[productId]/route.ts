@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { ensurePgliteMigrated, getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { assertUuid } from '@/lib/validation/parse';
 import { ApiException } from '@/lib/errors';
 import { toPublicProductDetail } from '@/domain/catalogue/projections';
@@ -15,7 +15,7 @@ export async function GET(
 ) {
   const requestId = resolveRequestId(req);
   try {
-    checkRateLimit(req, 'public');
+    await checkRateLimitDistributed(req, 'public');
     await ensurePgliteMigrated();
     const { productId } = await context.params;
     assertUuid(productId, 'productId');

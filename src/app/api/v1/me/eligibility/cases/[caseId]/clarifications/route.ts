@@ -41,6 +41,20 @@ export async function POST(
     if (kase.caseStatus === 'WITHDRAWN' || kase.caseStatus === 'ELIGIBLE') {
       throw new ApiException({ status: 409, code: 'CONFLICT', message: 'Cannot submit clarifications on closed/approved case.' });
     }
+    const otherOpenCase = await db.eligibilityCase.findFirst({
+      where: {
+        accountId: auth.accountId,
+        id: { not: kase.id },
+        caseStatus: { in: ['SUBMITTED', 'PENDING', 'EXCEPTION_REVIEW'] },
+      },
+    });
+    if (otherOpenCase) {
+      throw new ApiException({
+        status: 409,
+        code: 'CONFLICT',
+        message: 'Another active eligibility case is already open for this account.',
+      });
+    }
 
     if (!idem.replayed) {
       await db.$transaction(async (tx) => {

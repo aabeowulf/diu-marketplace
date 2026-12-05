@@ -8,6 +8,7 @@ import { makeEtag, parseIfMatchVersion } from '@/lib/crypto';
 import { ApiException } from '@/lib/errors';
 import { toShopManagementDto } from '@/domain/catalogue/projections';
 import { enqueueOutboxEvent } from '@/domain/outbox/worker';
+import { activeEligibilityWhere } from '@/domain/shop/lifecycle';
 
 /**
  * POST /api/v1/shops/{shopId}/publish — publishShop (WF-02, DATA-010)
@@ -63,7 +64,7 @@ export async function POST(
     const ownerId = shop.memberships[0]?.accountId;
     const ownerElig = ownerId
       ? await db.eligibilityCase.findFirst({
-          where: { accountId: ownerId, isCurrent: true, caseStatus: 'ELIGIBLE' },
+          where: { accountId: ownerId, ...activeEligibilityWhere() },
         })
       : null;
     if (!ownerElig) {

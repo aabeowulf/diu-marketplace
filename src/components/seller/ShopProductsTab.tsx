@@ -144,10 +144,15 @@ export function ShopProductsTab({
     setSelectedProdId(p.id);
     setRevTitle(p.title);
     setRevPrice(p.price ?? '');
-    const res = await apiRequest<ProductRevisionDTO[]>(
-      `/api/v1/shops/${shopId}/products/${p.id}/revisions`
-    );
-    setRevisions(res.data);
+    setErrMsg(null);
+    try {
+      const res = await apiRequest<ProductRevisionDTO[]>(
+        `/api/v1/shops/${shopId}/products/${p.id}/revisions`
+      );
+      setRevisions(res.data);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Unable to load revisions.');
+    }
   }
 
   async function submitRevision(e: React.FormEvent) {
@@ -191,7 +196,10 @@ export function ShopProductsTab({
       );
       setRevReason('');
       await onReload();
-      await loadRevisions(target);
+      const res = await apiRequest<ProductRevisionDTO[]>(
+        `/api/v1/shops/${shopId}/products/${target.id}/revisions`
+      );
+      setRevisions(res.data);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Decision failed.');
     }

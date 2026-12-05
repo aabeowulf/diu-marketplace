@@ -34,6 +34,15 @@ export async function enqueueOutboxEvent(
   return row.id;
 }
 
+interface ClaimedOutboxWork {
+  evId: string;
+  eventType: string;
+  payload: Record<string, unknown>;
+  jobId: string;
+  attemptId: string;
+  attemptNum: number;
+}
+
 export async function processPendingOutboxBatch(limit = 25): Promise<{
   processed: number;
   succeeded: number;
@@ -42,92 +51,116 @@ export async function processPendingOutboxBatch(limit = 25): Promise<{
   await ensurePgliteMigrated();
   const db = getDb();
 
-  const events = await db.outboxEvent.findMany({
-    where: { deliveryStatus: 'PENDING' },
-    orderBy: { createdAt: 'asc' },
-    take: limit,
+  // Atomically claim PENDING outbox rows with row-level locks so concurrent workers never race
+  const claimed = await db.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<
+      Array<{ id: string; event_key: string; event_type: string; payload_minimal: Prisma.JsonValue }>
+    >`
+      SELECT id, event_key, event_type, payload_minimal
+      FROM outbox_event
+      WHERE delivery_status = 'PENDING'
+      ORDER BY created_at ASC
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    `;
+
+    const work: ClaimedOutboxWork[] = [];
+    const now = new Date();
+
+    for (const row of rows) {
+      const idempotencyKey = `outbox:${row.event_key}`;
+      const existingJob = await tx.jobExecution.findUnique({ where: { idempotencyKey } });
+
+      if (existingJob?.jobStatus === 'SUCCEEDED') {
+        await tx.outboxEvent.update({
+          where: { id: row.id },
+          data: { deliveryStatus: 'DISPATCHED', dispatchedAt: now },
+        });
+        continue;
+      }
+
+      if (existingJob?.jobStatus === 'RUNNING' || existingJob?.jobStatus === 'DEAD_LETTERED') {
+        continue;
+      }
+
+      const attemptNum = existingJob ? existingJob.attemptCount + 1 : 1;
+      const job = existingJob
+        ? await tx.jobExecution.update({
+            where: { id: existingJob.id },
+            data: { jobStatus: 'RUNNING', attemptCount: attemptNum, startedAt: now },
+          })
+        : await tx.jobExecution.create({
+            data: {
+              outboxEventId: row.id,
+              jobType: `EVENT_${row.event_type}`,
+              idempotencyKey,
+              jobStatus: 'RUNNING',
+              attemptCount: 1,
+              startedAt: now,
+            },
+          });
+
+      const attempt = await tx.jobExecutionAttempt.create({
+        data: {
+          jobExecutionId: job.id,
+          attemptNumber: attemptNum,
+          workerIdentity: 'outbox-worker',
+          attemptStatus: 'STARTED',
+        },
+      });
+
+      work.push({
+        evId: row.id,
+        eventType: row.event_type,
+        payload: (row.payload_minimal ?? {}) as Record<string, unknown>,
+        jobId: job.id,
+        attemptId: attempt.id,
+        attemptNum,
+      });
+    }
+
+    return work;
   });
 
   let succeeded = 0;
   let failed = 0;
 
-  for (const ev of events) {
-    const idempotencyKey = `outbox:${ev.eventKey}`;
-    const existingJob = await db.jobExecution.findUnique({
-      where: { idempotencyKey },
-    });
-    if (existingJob?.jobStatus === 'SUCCEEDED') {
-      await db.outboxEvent.update({
-        where: { id: ev.id },
-        data: { deliveryStatus: 'DISPATCHED', dispatchedAt: new Date() },
-      });
-      succeeded++;
-      continue;
-    }
-
-    const job =
-      existingJob ??
-      (await db.jobExecution.create({
-        data: {
-          outboxEventId: ev.id,
-          jobType: `EVENT_${ev.eventType}`,
-          idempotencyKey,
-          jobStatus: 'RUNNING',
-          attemptCount: 1,
-          startedAt: new Date(),
-        },
-      }));
-
-    const attemptNum = existingJob ? existingJob.attemptCount + 1 : 1;
-    if (existingJob) {
-      await db.jobExecution.update({
-        where: { id: job.id },
-        data: { jobStatus: 'RUNNING', attemptCount: attemptNum, startedAt: new Date() },
-      });
-    }
-
-    const attempt = await db.jobExecutionAttempt.create({
-      data: {
-        jobExecutionId: job.id,
-        attemptNumber: attemptNum,
-        workerIdentity: 'local-outbox-worker-1',
-        attemptStatus: 'STARTED',
-      },
-    });
-
+  for (const item of claimed) {
     try {
-      await handleOutboxEvent(ev.eventType, ev.payloadMinimal as Record<string, unknown>);
+      await handleOutboxEvent(item.eventType, item.payload);
 
       await db.$transaction(async (tx) => {
+        const now = new Date();
         await tx.jobExecutionAttempt.update({
-          where: { id: attempt.id },
-          data: { attemptStatus: 'SUCCEEDED', finishedAt: new Date() },
+          where: { id: item.attemptId },
+          data: { attemptStatus: 'SUCCEEDED', finishedAt: now },
         });
         await tx.jobExecution.update({
-          where: { id: job.id },
-          data: { jobStatus: 'SUCCEEDED', completedAt: new Date() },
+          where: { id: item.jobId },
+          data: { jobStatus: 'SUCCEEDED', completedAt: now },
         });
         await tx.outboxEvent.update({
-          where: { id: ev.id },
-          data: { deliveryStatus: 'DISPATCHED', dispatchedAt: new Date() },
+          where: { id: item.evId },
+          data: { deliveryStatus: 'DISPATCHED', dispatchedAt: now },
         });
       });
       succeeded++;
     } catch (err) {
-      const nextStatus = attemptNum >= 3 ? 'DEAD_LETTERED' : 'RETRY_WAIT';
+      // Every 3rd attempt in a dispatch/replay cycle transitions to DEAD_LETTERED while preserving monotonic attemptNumber
+      const nextStatus = item.attemptNum % 3 === 0 ? 'DEAD_LETTERED' : 'RETRY_WAIT';
       const errCode = err instanceof Error ? err.name.slice(0, 80) : 'WORKER_ERROR';
       await db.$transaction(async (tx) => {
         await tx.jobExecutionAttempt.update({
-          where: { id: attempt.id },
+          where: { id: item.attemptId },
           data: { attemptStatus: 'FAILED', finishedAt: new Date(), errorCode: errCode },
         });
         await tx.jobExecution.update({
-          where: { id: job.id },
+          where: { id: item.jobId },
           data: { jobStatus: nextStatus, lastErrorCode: errCode },
         });
         if (nextStatus === 'DEAD_LETTERED') {
           await tx.outboxEvent.update({
-            where: { id: ev.id },
+            where: { id: item.evId },
             data: { deliveryStatus: 'DEAD_LETTERED' },
           });
         }
@@ -136,7 +169,7 @@ export async function processPendingOutboxBatch(limit = 25): Promise<{
     }
   }
 
-  return { processed: events.length, succeeded, failed };
+  return { processed: claimed.length, succeeded, failed };
 }
 
 async function handleOutboxEvent(
@@ -159,29 +192,31 @@ async function handleOutboxEvent(
       return;
     }
 
-    const notif = await db.notification.create({
-      data: {
-        recipientAccountId,
-        notificationType,
-        channelType: 'IN_APP',
-        templateKey: String(payload.templateKey ?? 'generic_v1'),
-        relatedEntityType:
-          typeof payload.relatedEntityType === 'string' ? payload.relatedEntityType : null,
-        relatedEntityId:
-          typeof payload.relatedEntityId === 'string' ? payload.relatedEntityId : null,
-        notificationStatus: 'SENT',
-        safeTitle: String(payload.safeTitle ?? 'DIU Marketplace Update'),
-        safeBody: String(payload.safeBody ?? ''),
-        sentAt: new Date(),
-      },
-    });
-    await db.notificationDelivery.create({
-      data: {
-        notificationId: notif.id,
-        providerKey: 'in_app_store',
-        deliveryStatus: 'DELIVERED',
-        attemptNumber: 1,
-      },
+    await db.$transaction(async (tx) => {
+      const notif = await tx.notification.create({
+        data: {
+          recipientAccountId,
+          notificationType,
+          channelType: 'IN_APP',
+          templateKey: String(payload.templateKey ?? 'generic_v1'),
+          relatedEntityType:
+            typeof payload.relatedEntityType === 'string' ? payload.relatedEntityType : null,
+          relatedEntityId:
+            typeof payload.relatedEntityId === 'string' ? payload.relatedEntityId : null,
+          notificationStatus: 'SENT',
+          safeTitle: String(payload.safeTitle ?? 'DIU Marketplace Update'),
+          safeBody: String(payload.safeBody ?? ''),
+          sentAt: new Date(),
+        },
+      });
+      await tx.notificationDelivery.create({
+        data: {
+          notificationId: notif.id,
+          providerKey: 'in_app_store',
+          deliveryStatus: 'DELIVERED',
+          attemptNumber: 1,
+        },
+      });
     });
     return;
   }
@@ -211,73 +246,136 @@ async function handleOutboxEvent(
 }
 
 /**
- * WF-10: Idempotent daily analytics aggregator (no visitor identity stored).
+ * WF-10: Atomic & concurrency-safe daily analytics aggregator (no visitor identity stored).
  */
 export async function aggregatePendingAnalytics(): Promise<number> {
   await ensurePgliteMigrated();
   const db = getDb();
 
-  const pending = await db.analyticsEvent.findMany({
-    where: { aggregationStatus: 'PENDING' },
-    take: 200,
-  });
+  return db.$transaction(async (tx) => {
+    const pending = await tx.$queryRaw<
+      Array<{
+        id: string;
+        event_type: string;
+        shop_id: string;
+        product_id: string | null;
+        event_day: Date;
+        traffic_class: string;
+      }>
+    >`
+      SELECT id, event_type, shop_id, product_id, event_day, traffic_class
+      FROM analytics_event
+      WHERE aggregation_status = 'PENDING'
+      ORDER BY occurred_at ASC
+      LIMIT 200
+      FOR UPDATE SKIP LOCKED
+    `;
 
-  if (pending.length === 0) return 0;
+    if (pending.length === 0) return 0;
 
-  let aggregatedCount = 0;
-  await db.$transaction(async (tx) => {
+    const botIds: string[] = [];
+    const humanIds: string[] = [];
+    const shopGroups = new Map<
+      string,
+      { shopId: string; metricDay: Date; shopViews: bigint; productViews: bigint; contactClicks: bigint }
+    >();
+    const prodGroups = new Map<
+      string,
+      { productId: string; metricDay: Date; productViews: bigint; contactClicks: bigint }
+    >();
+
     for (const ev of pending) {
-      if (ev.trafficClass === 'BOT') {
-        await tx.analyticsEvent.update({
-          where: { id: ev.id },
-          data: { aggregationStatus: 'EXCLUDED' },
-        });
+      if (ev.traffic_class === 'BOT') {
+        botIds.push(ev.id);
         continue;
       }
+      humanIds.push(ev.id);
 
-      const shopViewInc = ev.eventType === 'SHOP_VIEW' ? BigInt(1) : BigInt(0);
-      const prodViewInc = ev.eventType === 'PRODUCT_VIEW' ? BigInt(1) : BigInt(0);
-      const clickInc = ev.eventType === 'CONTACT_CLICK' ? BigInt(1) : BigInt(0);
+      const sv = ev.event_type === 'SHOP_VIEW' ? BigInt(1) : BigInt(0);
+      const pv = ev.event_type === 'PRODUCT_VIEW' ? BigInt(1) : BigInt(0);
+      const cc = ev.event_type === 'CONTACT_CLICK' ? BigInt(1) : BigInt(0);
 
-      await tx.shopDailyAggregate.upsert({
-        where: { shopId_metricDay: { shopId: ev.shopId, metricDay: ev.eventDay } },
-        create: {
-          shopId: ev.shopId,
-          metricDay: ev.eventDay,
-          shopViewCount: shopViewInc,
-          productViewCount: prodViewInc,
-          contactClickCount: clickInc,
-        },
-        update: {
-          shopViewCount: { increment: shopViewInc },
-          productViewCount: { increment: prodViewInc },
-          contactClickCount: { increment: clickInc },
-        },
-      });
-
-      if (ev.productId) {
-        await tx.productDailyAggregate.upsert({
-          where: { productId_metricDay: { productId: ev.productId, metricDay: ev.eventDay } },
-          create: {
-            productId: ev.productId,
-            metricDay: ev.eventDay,
-            productViewCount: prodViewInc,
-            contactClickCount: clickInc,
-          },
-          update: {
-            productViewCount: { increment: prodViewInc },
-            contactClickCount: { increment: clickInc },
-          },
+      const dayKey = ev.event_day.toISOString();
+      const sKey = `${ev.shop_id}|${dayKey}`;
+      const existingShop = shopGroups.get(sKey);
+      if (existingShop) {
+        existingShop.shopViews += sv;
+        existingShop.productViews += pv;
+        existingShop.contactClicks += cc;
+      } else {
+        shopGroups.set(sKey, {
+          shopId: ev.shop_id,
+          metricDay: ev.event_day,
+          shopViews: sv,
+          productViews: pv,
+          contactClicks: cc,
         });
       }
 
-      await tx.analyticsEvent.update({
-        where: { id: ev.id },
+      if (ev.product_id) {
+        const pKey = `${ev.product_id}|${dayKey}`;
+        const existingProd = prodGroups.get(pKey);
+        if (existingProd) {
+          existingProd.productViews += pv;
+          existingProd.contactClicks += cc;
+        } else {
+          prodGroups.set(pKey, {
+            productId: ev.product_id,
+            metricDay: ev.event_day,
+            productViews: pv,
+            contactClicks: cc,
+          });
+        }
+      }
+    }
+
+    for (const sg of shopGroups.values()) {
+      await tx.shopDailyAggregate.upsert({
+        where: { shopId_metricDay: { shopId: sg.shopId, metricDay: sg.metricDay } },
+        create: {
+          shopId: sg.shopId,
+          metricDay: sg.metricDay,
+          shopViewCount: sg.shopViews,
+          productViewCount: sg.productViews,
+          contactClickCount: sg.contactClicks,
+        },
+        update: {
+          shopViewCount: { increment: sg.shopViews },
+          productViewCount: { increment: sg.productViews },
+          contactClickCount: { increment: sg.contactClicks },
+        },
+      });
+    }
+
+    for (const pg of prodGroups.values()) {
+      await tx.productDailyAggregate.upsert({
+        where: { productId_metricDay: { productId: pg.productId, metricDay: pg.metricDay } },
+        create: {
+          productId: pg.productId,
+          metricDay: pg.metricDay,
+          productViewCount: pg.productViews,
+          contactClickCount: pg.contactClicks,
+        },
+        update: {
+          productViewCount: { increment: pg.productViews },
+          contactClickCount: { increment: pg.contactClicks },
+        },
+      });
+    }
+
+    if (botIds.length > 0) {
+      await tx.analyticsEvent.updateMany({
+        where: { id: { in: botIds } },
+        data: { aggregationStatus: 'EXCLUDED' },
+      });
+    }
+    if (humanIds.length > 0) {
+      await tx.analyticsEvent.updateMany({
+        where: { id: { in: humanIds } },
         data: { aggregationStatus: 'AGGREGATED' },
       });
-      aggregatedCount++;
     }
-  });
 
-  return aggregatedCount;
+    return humanIds.length;
+  });
 }

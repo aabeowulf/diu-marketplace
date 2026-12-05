@@ -291,4 +291,120 @@ describe('Isolated External Integration Adapters (Protocol & Fail-Closed Verific
     assert.equal(diuClaim.institutionalDomainMatch, true);
     assert.equal(extractInstitutionalClaims({ sub: 'ext-1', email: 'user@gmail.com' }).institutionalDomainMatch, false);
   });
+
+  it('strips WebP EXIF/XMP metadata cleanly and fails closed on truncated/malformed images', () => {
+    // Minimal RIFF WEBP with VP8X (EXIF+XMP bits 0x0c, width=2, height=3), EXIF chunk, XMP chunk, and VP8 payload
+    const vp8xData = Buffer.alloc(10, 0);
+    vp8xData[0] = 0x0c; // EXIF (0x08) + XMP (0x04)
+    vp8xData.writeUIntLE(1, 4, 3); // width - 1 => width = 2
+    vp8xData.writeUIntLE(2, 7, 3); // height - 1 => height = 3
+    const makeChunk = (tag: string, payload: Buffer) => {
+      const hdr = Buffer.alloc(8);
+      hdr.write(tag, 0, 4, 'ascii');
+      hdr.writeUInt32LE(payload.length, 4);
+      const pad = payload.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0);
+      return Buffer.concat([hdr, payload, pad]);
+    };
+    const body = Buffer.concat([
+      makeChunk('VP8X', vp8xData),
+      makeChunk('EXIF', Buffer.from('GPS_SECRET_WEP_23.8', 'latin1')),
+      makeChunk('XMP ', Buffer.from('<x:xmpmeta>SecretOwner</x:xmpmeta>', 'latin1')),
+      makeChunk('VP8 ', Buffer.from('11223344', 'hex')),
+    ]);
+    const riffHdr = Buffer.alloc(12);
+    riffHdr.write('RIFF', 0, 4, 'ascii');
+    riffHdr.writeUInt32LE(4 + body.length, 4);
+    riffHdr.write('WEBP', 8, 4, 'ascii');
+
+    const dirtyWebp = Buffer.concat([riffHdr, body]);
+    const cleanWebp = processAndStripImageMetadata(dirtyWebp, 'image/webp');
+    assert.equal(cleanWebp.mime, 'image/webp');
+    assert.equal(cleanWebp.bytes.includes('GPS_SECRET_WEP'), false);
+    assert.equal(cleanWebp.bytes.includes('SecretOwner'), false);
+    assert.ok(cleanWebp.strippedMetadataBytes > 20);
+    assert.equal(cleanWebp.width, 2);
+    assert.equal(cleanWebp.height, 3);
+
+    // Malformed / truncated inputs fail closed
+    assert.throws(() => processAndStripImageMetadata(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 'image/png'));
+    assert.throws(() => processAndStripImageMetadata(Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10]), 'image/jpeg'));
+    assert.throws(() => processAndStripImageMetadata(Buffer.from('RIFF\x10\x00\x00\x00WEBPbad!', 'latin1'), 'image/webp'));
+  });
+
+  it('buffers split TCP RESP2 replies, rejects Redis AUTH errors, and blocks X-Forwarded-For spoofing', async () => {
+    // 1. Split-chunk RESP2 buffering + -ERR AUTH fail-closed
+    let rejectNextAuth = false;
+    const splitRedis = net.createServer((socket) => {
+      socket.on('data', (chunk) => {
+        const str = chunk.toString('utf8');
+        if (str.includes('AUTH')) {
+          if (rejectNextAuth) {
+            socket.write('-ERR invalid password\r\n');
+            return;
+          }
+          // Send fragmented single-line replies across 2 TCP writes
+          socket.write('+OK\r');
+          setTimeout(() => {
+            socket.write('\n:1\r\n:1\r\n');
+          }, 15);
+          return;
+        }
+        if (str.includes('INCR')) {
+          socket.write(':1\r\n:1\r\n');
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => splitRedis.listen(0, '127.0.0.1', resolve));
+    const port = (splitRedis.address() as net.AddressInfo).port;
+    const prev = {
+      REDIS_URL: process.env.REDIS_URL,
+      RATE_LIMIT_BACKEND: process.env.RATE_LIMIT_BACKEND,
+      RATE_LIMIT_AUTH_RPM: process.env.RATE_LIMIT_AUTH_RPM,
+      TRUSTED_PROXY: process.env.TRUSTED_PROXY,
+    };
+
+    try {
+      process.env.REDIS_URL = `redis://:secretpass@127.0.0.1:${port}`;
+      process.env.RATE_LIMIT_BACKEND = 'redis';
+      process.env.RATE_LIMIT_AUTH_RPM = '2';
+
+      await checkRateLimitDistributed(
+        new NextRequest(new URL('http://localhost:3000/api/v1/auth/login'), {
+          headers: { 'x-enforce-rate-limit': 'true', 'x-real-ip': '198.51.100.1' },
+        }),
+        'auth'
+      );
+
+      rejectNextAuth = true;
+      await assert.rejects(
+        () =>
+          checkRateLimitDistributed(
+            new NextRequest(new URL('http://localhost:3000/api/v1/auth/login'), {
+              headers: { 'x-enforce-rate-limit': 'true', 'x-real-ip': '198.51.100.2' },
+            }),
+            'auth'
+          ),
+        /Redis error: ERR invalid password/
+      );
+
+      // 2. Memory limiter ignores spoofed X-Forwarded-For unless TRUSTED_PROXY=true
+      process.env.RATE_LIMIT_BACKEND = 'memory';
+      delete process.env.REDIS_URL;
+      delete process.env.TRUSTED_PROXY;
+      const makeSpoofReq = (ip: string) =>
+        new NextRequest(new URL('http://localhost:3000/api/v1/auth/login'), {
+          headers: { 'x-enforce-rate-limit': 'true', 'x-forwarded-for': ip },
+        });
+      await checkRateLimitDistributed(makeSpoofReq('1.1.1.1'), 'auth');
+      await checkRateLimitDistributed(makeSpoofReq('2.2.2.2'), 'auth');
+      await assert.rejects(() => checkRateLimitDistributed(makeSpoofReq('3.3.3.3'), 'auth'), /Too many requests/);
+    } finally {
+      splitRedis.close();
+      Object.entries(prev).forEach(([k, v]) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      });
+    }
+  });
 });

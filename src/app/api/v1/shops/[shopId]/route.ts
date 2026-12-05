@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { ensurePgliteMigrated, getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { ApiException } from '@/lib/errors';
 import { toPublicShopDetail } from '@/domain/catalogue/projections';
 import { isShopPubliclyAccessibleByDirectUrl } from '@/domain/shop/lifecycle';
@@ -18,7 +18,7 @@ export async function GET(
 ) {
   const requestId = resolveRequestId(req);
   try {
-    checkRateLimit(req, 'public');
+    await checkRateLimitDistributed(req, 'public');
     await ensurePgliteMigrated();
     const db = getDb();
     const { shopId: rawSlug } = await context.params;
@@ -60,21 +60,24 @@ export async function GET(
     const rawLimit = Number.parseInt(req.nextUrl.searchParams.get('limit') ?? '20', 10);
     const takeLimit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 20;
 
-    const publishedProducts = includeProducts
-      ? await db.product.findMany({
-          where: { shopId: shop.id, productStatus: 'PUBLISHED' },
-          include: {
-            shop: { include: { profile: true, slugHistory: true } },
-            productCategory: true,
-            tagAssignments: { include: { productTag: true } },
-            media: { include: { mediaAsset: true } },
-          },
-          orderBy: { publishedAt: 'desc' },
-          take: takeLimit,
-        })
-      : [];
+    const [publishedProducts, totalPublishedCount] = await Promise.all([
+      includeProducts
+        ? db.product.findMany({
+            where: { shopId: shop.id, productStatus: 'PUBLISHED' },
+            include: {
+              shop: { include: { profile: true, slugHistory: true } },
+              productCategory: true,
+              tagAssignments: { include: { productTag: true } },
+              media: { include: { mediaAsset: true } },
+            },
+            orderBy: { publishedAt: 'desc' },
+            take: takeLimit,
+          })
+        : Promise.resolve([]),
+      db.product.count({ where: { shopId: shop.id, productStatus: 'PUBLISHED' } }),
+    ]);
 
-    const dto = toPublicShopDetail(shop, publishedProducts);
+    const dto = toPublicShopDetail(shop, publishedProducts, totalPublishedCount);
     const currentSlug = shop.slugHistory.find((s) => s.isCurrent)?.slug ?? normalizedSlug;
 
     return jsonSuccess(

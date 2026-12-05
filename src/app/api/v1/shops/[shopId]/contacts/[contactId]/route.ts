@@ -40,12 +40,21 @@ export async function PATCH(
       }
     }
 
+    const normalizedVal =
+      body.value !== undefined
+        ? contact.channelType === 'EMAIL'
+          ? body.value.trim().toLowerCase()
+          : contact.channelType === 'WHATSAPP' || contact.channelType === 'PHONE'
+            ? body.value.trim().replace(/[\s()-]+/g, '')
+            : body.value.trim()
+        : undefined;
+
     const updated = await db.$transaction(async (tx) => {
       const row = await tx.shopContactMethod.update({
         where: { id: contactId },
         data: {
-          ...(body.value !== undefined
-            ? { destinationInput: body.value, destinationNormalized: body.value.trim() }
+          ...(body.value !== undefined && normalizedVal !== undefined
+            ? { destinationInput: body.value, destinationNormalized: normalizedVal }
             : {}),
           ...(body.label !== undefined ? { displayLabel: body.label } : {}),
           ...(body.isPublic !== undefined ? { isPublic: body.isPublic } : {}),

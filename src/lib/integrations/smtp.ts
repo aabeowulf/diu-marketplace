@@ -82,6 +82,7 @@ export async function sendSmtpMail(msg: SmtpMessage): Promise<{ accepted: boolea
       throw new Error(`Unexpected SMTP banner: ${banner.code}`);
     }
 
+    let usingTls = cfg.smtpSecure;
     const ehlo = await sendCmd(socket, 'EHLO diu-marketplace.local', [250]);
 
     if (!cfg.smtpSecure && ehlo.lines.toUpperCase().includes('STARTTLS') && cfg.smtpPort !== 1025) {
@@ -89,9 +90,13 @@ export async function sendSmtpMail(msg: SmtpMessage): Promise<{ accepted: boolea
       socket = tls.connect({ socket, servername: cfg.smtpHost });
       socket.setTimeout(10_000);
       await sendCmd(socket, 'EHLO diu-marketplace.local', [250]);
+      usingTls = true;
     }
 
     if (cfg.smtpUser && cfg.smtpPass) {
+      if (!usingTls) {
+        throw new Error('Refusing SMTP AUTH PLAIN over an unencrypted TCP connection.');
+      }
       const authToken = Buffer.from(`\0${cfg.smtpUser}\0${cfg.smtpPass}`, 'utf8').toString('base64');
       await sendCmd(socket, `AUTH PLAIN ${authToken}`, [235]);
     }

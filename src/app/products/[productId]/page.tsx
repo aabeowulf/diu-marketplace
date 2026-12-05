@@ -15,7 +15,7 @@ export default async function ProductDetailPage({
 }) {
   await ensurePgliteMigrated();
   const { productId } = await params;
-  if (!/^[0-9a-f-]{36}$/i.test(productId)) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId)) {
     notFound();
   }
 
@@ -61,7 +61,7 @@ export default async function ProductDetailPage({
       create: { productId: product.id, metricDay: today, productViewCount: BigInt(1) },
       update: { productViewCount: { increment: 1 } },
     }),
-  ]);
+  ]).catch(() => undefined);
 
   const dto = toPublicProductDetail(product);
   const priceDisplay =

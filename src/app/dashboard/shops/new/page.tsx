@@ -27,7 +27,9 @@ export default function CreateShopPage() {
         setCategories(res.data);
         if (res.data[0]) setCategoryId(res.data[0].id);
       })
-      .catch(() => {});
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : 'Unable to load shop categories.');
+      });
   }, []);
 
   function autoSlug(val: string) {

@@ -29,6 +29,7 @@ export async function POST(
       if (!inv) {
         throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Invitation not found.' });
       }
+      await tx.$queryRaw`SELECT id FROM shop WHERE id = ${inv.shopId}::uuid FOR UPDATE`;
       if (inv.invitationStatus !== 'PENDING') {
         throw new ApiException({ status: 409, code: 'TRANSITION_ALREADY_COMPLETED', message: 'Invitation is no longer pending.' });
       }

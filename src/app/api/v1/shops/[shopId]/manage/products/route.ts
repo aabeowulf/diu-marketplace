@@ -1,4 +1,3 @@
-import { Prisma } from '@prisma/client';
 import { NextRequest } from 'next/server';
 import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
@@ -8,7 +7,7 @@ import { CreateProductRequestSchema } from '@/lib/validation/schemas';
 import { checkIdempotency } from '@/lib/idempotency';
 import { makeEtag } from '@/lib/crypto';
 import { ApiException } from '@/lib/errors';
-import { toProductManagementDto } from '@/domain/catalogue/projections';
+import { syncProductChildRecords, toProductManagementDto } from '@/domain/catalogue/projections';
 
 /**
  * POST /api/v1/shops/{shopId}/manage/products — createProduct (OpenAPI v1.2-draft disambiguated route)
@@ -58,14 +57,15 @@ export async function POST(
     }
 
     if (body.mediaAssetIds?.length) {
+      const uniqueMedia = Array.from(new Set(body.mediaAssetIds));
       const validAssets = await db.mediaAsset.count({
         where: {
-          id: { in: body.mediaAssetIds },
+          id: { in: uniqueMedia },
           shopId,
           assetStatus: 'READY',
         },
       });
-      if (validAssets !== body.mediaAssetIds.length) {
+      if (validAssets !== uniqueMedia.length) {
         throw new ApiException({
           status: 409,
           code: 'MEDIA_NOT_APPROVED',
@@ -91,45 +91,17 @@ export async function POST(
         },
       });
 
-      if (body.variants?.length) {
-        for (let i = 0; i < body.variants.length; i++) {
-          const v = body.variants[i]!;
-          await tx.productVariant.create({
-            data: {
-              productId: product.id,
-              variantLabel: v.name,
-              optionValues: v.options as Prisma.InputJsonValue,
-              priceOverride: v.price ?? null,
-              displayOrder: i,
-            },
-          });
-        }
-      }
-
-      if (body.tags?.length) {
-        const tagRows = await tx.productTag.findMany({
-          where: { tagKey: { in: body.tags }, tagStatus: 'ACTIVE' },
-        });
-        for (const t of tagRows) {
-          await tx.productTagAssignment.create({
-            data: { productId: product.id, productTagId: t.id },
-          });
-        }
-      }
-
-      if (body.mediaAssetIds?.length) {
-        for (let i = 0; i < body.mediaAssetIds.length; i++) {
-          await tx.productMedia.create({
-            data: {
-              productId: product.id,
-              mediaAssetId: body.mediaAssetIds[i]!,
-              displayOrder: i,
-              altText: body.title.slice(0, 180),
-              isPrimary: i === 0,
-            },
-          });
-        }
-      }
+      await syncProductChildRecords(tx, {
+        productId: product.id,
+        shopId,
+        categoryId: body.categoryId,
+        productTitle: body.title,
+        replace: false,
+        variants: body.variants,
+        tags: body.tags,
+        mediaAssetIds: body.mediaAssetIds,
+        attributes: body.attributes,
+      });
 
       await appendAuditEvent(tx, {
         actorType: 'ACCOUNT',

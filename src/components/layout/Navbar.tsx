@@ -37,6 +37,12 @@ export function Navbar() {
     const hasCsrfCookie =
       typeof document !== 'undefined' && document.cookie.includes('diu_csrf=');
     if (!hasCsrfCookie) {
+      void Promise.resolve().then(() => {
+        if (active) {
+          setSession(null);
+          setUnreadCount(0);
+        }
+      });
       return () => {
         active = false;
       };
@@ -74,6 +80,7 @@ export function Navbar() {
       await apiRequest('/api/v1/auth/logout', { method: 'POST' });
     } finally {
       setSession(null);
+      setUnreadCount(0);
       router.push('/');
       router.refresh();
     }

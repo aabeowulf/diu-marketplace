@@ -34,8 +34,14 @@ export default function NotificationsPage() {
         ),
       ]);
       setItems(nRes.data);
-      const em = pRes.data.preferences.find((p) => p.channelType === 'EMAIL');
-      const ia = pRes.data.preferences.find((p) => p.channelType === 'IN_APP');
+      const em = pRes.data.preferences.find(
+        (p: { notificationType?: string; channelType: string; isEnabled: boolean }) =>
+          p.channelType === 'EMAIL' && p.notificationType !== 'ELIGIBILITY_NOTICE'
+      );
+      const ia = pRes.data.preferences.find(
+        (p: { notificationType?: string; channelType: string; isEnabled: boolean }) =>
+          p.channelType === 'IN_APP' && p.notificationType !== 'ELIGIBILITY_NOTICE'
+      );
       if (em) setEmailEnabled(em.isEnabled);
       if (ia) setInAppEnabled(ia.isEnabled);
     } catch (err) {
@@ -50,32 +56,48 @@ export default function NotificationsPage() {
   }, []);
 
   async function markRead(id: string) {
-    await apiRequest(`/api/v1/me/notifications/${id}/read`, { method: 'POST' });
-    await load();
+    setError(null);
+    try {
+      await apiRequest(`/api/v1/me/notifications/${id}/read`, { method: 'POST' });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to mark notification read.');
+    }
   }
 
   async function markAllRead() {
-    await apiRequest('/api/v1/me/notifications/read-all', { method: 'POST' });
-    await load();
+    setError(null);
+    try {
+      await apiRequest('/api/v1/me/notifications/read-all', { method: 'POST' });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to mark all read.');
+    }
   }
 
   async function savePreferences() {
-    await apiRequest('/api/v1/me/notification-preferences', {
-      method: 'PUT',
-      body: {
-        channels: [
-          { channel: 'EMAIL', enabled: emailEnabled },
-          { channel: 'IN_APP', enabled: inAppEnabled },
-        ],
-        categories: [
-          { category: 'TEAM_INVITATION', enabled: true },
-          { category: 'PRODUCT_REVISION', enabled: true },
-          { category: 'MODERATION_UPDATE', enabled: true },
-          { category: 'ELIGIBILITY_NOTICE', enabled: true },
-        ],
-      },
-    });
-    await load();
+    setError(null);
+    try {
+      await apiRequest('/api/v1/me/notification-preferences', {
+        method: 'PUT',
+        body: {
+          channels: [
+            { channel: 'EMAIL', enabled: emailEnabled },
+            { channel: 'IN_APP', enabled: inAppEnabled },
+          ],
+          categories: [
+            { category: 'TEAM_INVITATION', enabled: true },
+            { category: 'PRODUCT_REVISION', enabled: true },
+            { category: 'MODERATION_UPDATE', enabled: true },
+            { category: 'OWNERSHIP_TRANSFER', enabled: true },
+            { category: 'ELIGIBILITY_NOTICE', enabled: true },
+          ],
+        },
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save preferences.');
+    }
   }
 
   return (

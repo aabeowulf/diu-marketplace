@@ -4,7 +4,7 @@ import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireAuth } from '@/lib/auth/session';
 import { validateRequestBody } from '@/lib/validation/parse';
 import { UpdateMyAccountRequestSchema } from '@/lib/validation/schemas';
-import { makeEtag, parseIfMatchVersion } from '@/lib/crypto';
+import { makeEtag, requireValidIfMatchVersion } from '@/lib/crypto';
 import { ApiException } from '@/lib/errors';
 
 /**
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
         preferredLocale: account.preferredLocale,
         createdAt: account.createdAt.toISOString(),
       },
-      { requestId, etag: makeEtag(Math.floor(account.updatedAt.getTime() / 1000)) }
+      { requestId, etag: makeEtag(account.updatedAt.getTime()) }
     );
   } catch (err) {
     return jsonError(err, requestId, '/api/v1/me');
@@ -40,17 +40,13 @@ export async function PATCH(req: NextRequest) {
     const db = getDb();
 
     const account = await db.account.findUniqueOrThrow({ where: { id: auth.accountId } });
-    const ifMatchHeader = req.headers.get('if-match');
-    if (ifMatchHeader) {
-      const expected = parseIfMatchVersion(ifMatchHeader);
-      const currentVer = BigInt(Math.floor(account.updatedAt.getTime() / 1000));
-      if (expected !== null && expected !== currentVer) {
-        throw new ApiException({
-          status: 412,
-          code: 'ETAG_MISMATCH',
-          message: 'Account version has changed; refresh before updating.',
-        });
-      }
+    const expected = requireValidIfMatchVersion(req.headers.get('if-match'));
+    if (expected !== null && expected !== BigInt(account.updatedAt.getTime())) {
+      throw new ApiException({
+        status: 412,
+        code: 'ETAG_MISMATCH',
+        message: 'Account version has changed; refresh before updating.',
+      });
     }
 
     const updated = await db.account.update({
@@ -69,7 +65,7 @@ export async function PATCH(req: NextRequest) {
         preferredLocale: updated.preferredLocale,
         createdAt: updated.createdAt.toISOString(),
       },
-      { requestId, etag: makeEtag(Math.floor(updated.updatedAt.getTime() / 1000)) }
+      { requestId, etag: makeEtag(updated.updatedAt.getTime()) }
     );
   } catch (err) {
     return jsonError(err, requestId, '/api/v1/me');

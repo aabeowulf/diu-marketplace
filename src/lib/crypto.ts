@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getConfig } from './env';
+import { ApiException } from './errors';
 
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_COST = 16384;
@@ -19,8 +20,11 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   const parts = storedHash.split('$');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
   const [, salt, hexKey] = parts;
-  if (!salt || !hexKey) return false;
+  if (!salt || !hexKey || hexKey.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hexKey)) {
+    return false;
+  }
   const expected = Buffer.from(hexKey, 'hex');
+  if (expected.length < 16) return false;
   const derived = await new Promise<Buffer>((resolve, reject) => {
     crypto.scrypt(password, salt, expected.length, { N: SCRYPT_COST }, (err, key) => {
       if (err) reject(err);
@@ -29,6 +33,10 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   });
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
+}
+
+export function hmacSha256Hex(secret: string, value: string | Buffer): string {
+  return crypto.createHmac('sha256', secret).update(value).digest('hex');
 }
 
 export function generateOpaqueToken(bytes = 32): string {
@@ -94,4 +102,17 @@ export function parseIfMatchVersion(headerVal: string | null): bigint | null {
   const numeric = cleaned.startsWith('v') ? cleaned.slice(1) : cleaned;
   if (!/^\d+$/.test(numeric)) return null;
   return BigInt(numeric);
+}
+
+export function requireValidIfMatchVersion(headerVal: string | null): bigint | null {
+  if (headerVal === null) return null;
+  const parsed = parseIfMatchVersion(headerVal);
+  if (parsed === null) {
+    throw new ApiException({
+      status: 412,
+      code: 'ETAG_MISMATCH',
+      message: 'Invalid If-Match ETag header format.',
+    });
+  }
+  return parsed;
 }

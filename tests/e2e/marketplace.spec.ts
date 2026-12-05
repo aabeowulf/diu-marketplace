@@ -70,4 +70,16 @@ test.describe('DIU Marketplace Public & Authenticated Browser Journeys', () => {
     await page.getByRole('button', { name: /Audit Trail/i }).first().click();
     await page.getByRole('button', { name: /Overview & RBAC/i }).first().click();
   });
+
+  test('category-filtered /shops query and Navbar search URL sync work cleanly', async ({ page }) => {
+    await page.goto('/shops?category=electronics-tech');
+    await expect(page.getByRole('heading', { name: /Verified Campus Shops/i })).toBeVisible();
+    await expect(page.getByText('DIU Tech Corner').first()).toBeVisible({ timeout: 15_000 });
+
+    const navSearch = page.getByLabel('Search marketplace');
+    await navSearch.fill('Keychron');
+    await navSearch.press('Enter');
+    await expect(page).toHaveURL(/\/discover\?q=Keychron/);
+    await expect(page.getByText(/Keychron K2/i).first()).toBeVisible({ timeout: 15_000 });
+  });
 });

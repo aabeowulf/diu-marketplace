@@ -39,8 +39,12 @@ export async function POST(
       where: { id: productId, shopId },
       include: { media: { include: { mediaAsset: true } } },
     });
-    if (!product) {
-      throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Product not found.' });
+    if (!product || product.productStatus === 'ARCHIVED') {
+      throw new ApiException({
+        status: product ? 409 : 404,
+        code: product ? 'CONFLICT' : 'NOT_FOUND',
+        message: product ? 'Archived products cannot be published.' : 'Product not found.',
+      });
     }
     const ifMatch = parseIfMatchVersion(req.headers.get('if-match'));
     if (ifMatch !== null && ifMatch !== product.rowVersion) {

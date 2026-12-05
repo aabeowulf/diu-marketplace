@@ -3,12 +3,36 @@ import { Prisma, ShopRole } from '@prisma/client';
 import { cookies } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, ensurePgliteMigrated } from '../db';
-import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from '../crypto';
+import {
+  generateOpaqueToken,
+  hashPassword,
+  hmacSha256Hex,
+  sha256Hex,
+  verifyPassword,
+} from '../crypto';
 import { getConfig } from '../env';
 import { ApiException } from '../errors';
 import { logEvent } from '../logger';
 
-export const CSRF_COOKIE_NAME = 'diu_csrf';
+const usedTotpSteps = new Map<string, number>();
+
+export function isDiuInstitutionalEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  return normalized.endsWith('@diu.edu.bd') || normalized.endsWith('@s.diu.edu.bd');
+}
+
+function readSessionCookie(getter: (name: string) => string | undefined): string | undefined {
+  const primary = getter(getSessionCookieName());
+  if (primary) return primary;
+  if (!shouldUseSecureSessionCookies()) {
+    return getter('diu_session');
+  }
+  return undefined;
+}
+
+// Constant-time dummy hash for unknown-email login timing parity (valid scrypt$16B-salt$64B-hex)
+const DUMMY_SCRYPT_HASH =
+  'scrypt$00000000000000000000000000000000$' + '0'.repeat(128);
 
 export function shouldUseSecureSessionCookies(): boolean {
   return (
@@ -36,6 +60,8 @@ export interface AuthContext {
   adminPermissions: string[];
 }
 
+export const CSRF_COOKIE_NAME = 'diu_csrf';
+
 export async function createSessionForAccount(opts: {
   accountId: string;
   clientType: 'BROWSER' | 'NATIVE';
@@ -53,7 +79,7 @@ export async function createSessionForAccount(opts: {
     data: {
       accountId: opts.accountId,
       tokenHash: sha256Hex(rawToken),
-      csrfTokenHash: sha256Hex(csrfToken),
+      csrfTokenHash: hmacSha256Hex(cfg.csrfSecret, csrfToken),
       clientType: opts.clientType,
       mfaVerifiedAt: opts.mfaVerified ? now : null,
       stepUpAt: opts.stepUp ? now : null,
@@ -109,17 +135,11 @@ export async function resolveAuthContext(req?: NextRequest): Promise<AuthContext
       rawToken = authHeader.slice('Bearer '.length).trim();
       viaBearer = true;
     } else {
-      rawToken =
-        req.cookies.get(getSessionCookieName())?.value ??
-        req.cookies.get('__Host-diu-session')?.value ??
-        req.cookies.get('diu_session')?.value;
+      rawToken = readSessionCookie((name) => req.cookies.get(name)?.value);
     }
   } else {
     const cookieStore = await cookies();
-    rawToken =
-      cookieStore.get(getSessionCookieName())?.value ??
-      cookieStore.get('__Host-diu-session')?.value ??
-      cookieStore.get('diu_session')?.value;
+    rawToken = readSessionCookie((name) => cookieStore.get(name)?.value);
   }
 
   if (!rawToken) return null;
@@ -162,6 +182,10 @@ export async function resolveAuthContext(req?: NextRequest): Promise<AuthContext
     return null;
   }
 
+  if (req && session.clientType !== (viaBearer ? 'NATIVE' : 'BROWSER')) {
+    return null;
+  }
+
   // Enforce CSRF + Origin checks on browser cookie mutations (D-18 §12, OpenAPI v1.2-draft)
   if (
     req &&
@@ -169,7 +193,10 @@ export async function resolveAuthContext(req?: NextRequest): Promise<AuthContext
     ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())
   ) {
     const csrfHeader = req.headers.get('x-csrf-token');
-    if (!csrfHeader || sha256Hex(csrfHeader) !== session.csrfTokenHash) {
+    const providedCsrf = csrfHeader ? hmacSha256Hex(cfg.csrfSecret, csrfHeader) : '';
+    const a = Buffer.from(providedCsrf);
+    const b = Buffer.from(session.csrfTokenHash);
+    if (!csrfHeader || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       throw new ApiException({
         status: 403,
         code: 'CSRF_INVALID',
@@ -377,7 +404,7 @@ export async function registerLocalAccount(input: {
 
   const passwordHash = await hashPassword(input.password);
   const rawChallengeToken = generateOpaqueToken(24);
-  const isDiuEmail = normalized.endsWith('@diu.edu.bd') || normalized.endsWith('@s.diu.edu.bd');
+  const isDiuEmail = isDiuInstitutionalEmail(normalized);
 
   const result = await db.$transaction(async (tx) => {
     const account = await tx.account.create({
@@ -458,16 +485,18 @@ function decodeBase32Secret(base32: string): Buffer {
   return Buffer.from(out);
 }
 
-function verifyRfc6238Totp(secretRef: string, code: string): boolean {
+function verifyRfc6238Totp(accountId: string, secretRef: string, code: string): boolean {
   if (!/^\d{6}$/.test(code)) return false;
   const rawBase32 = secretRef.startsWith('totp:') ? secretRef.slice(5) : secretRef;
   const key = decodeBase32Secret(rawBase32);
   if (key.length < 10) return false;
 
-  const counterNow = Math.floor(Date.now() / 1000 / 30);
+  const nowMs = Date.now();
+  const counterNow = Math.floor(nowMs / 1000 / 30);
   for (const offset of [-1, 0, 1]) {
+    const step = counterNow + offset;
     const counterBuf = Buffer.alloc(8);
-    counterBuf.writeBigUInt64BE(BigInt(counterNow + offset));
+    counterBuf.writeBigUInt64BE(BigInt(step));
     const hmac = crypto.createHmac('sha1', key).update(counterBuf).digest();
     const dynOffset = hmac[hmac.length - 1]! & 0x0f;
     const binary =
@@ -477,6 +506,18 @@ function verifyRfc6238Totp(secretRef: string, code: string): boolean {
       (hmac[dynOffset + 3]! & 0xff);
     const otp = (binary % 1_000_000).toString().padStart(6, '0');
     if (crypto.timingSafeEqual(Buffer.from(otp), Buffer.from(code))) {
+      const replayKey = `${accountId}:${step}`;
+      const existingExpiry = usedTotpSteps.get(replayKey);
+      if (existingExpiry && existingExpiry > nowMs) {
+        return false;
+      }
+      if (usedTotpSteps.size >= 2000) {
+        for (const [k, exp] of usedTotpSteps.entries()) {
+          if (exp <= nowMs || usedTotpSteps.size >= 2000) usedTotpSteps.delete(k);
+          if (usedTotpSteps.size < 1500) break;
+        }
+      }
+      usedTotpSteps.set(replayKey, nowMs + 120_000);
       return true;
     }
   }
@@ -500,7 +541,11 @@ export async function loginLocalAccount(input: {
         include: {
           localCredential: true,
           adminRoleAssignments: {
-            where: { revokedAt: null },
+            where: {
+              revokedAt: null,
+              OR: [{ validUntil: null }, { validUntil: { gt: new Date() } }],
+              adminRole: { isActive: true },
+            },
           },
         },
       },
@@ -508,6 +553,7 @@ export async function loginLocalAccount(input: {
   });
 
   if (!emailRow?.account.localCredential) {
+    await verifyPassword(input.password, DUMMY_SCRYPT_HASH);
     throw new ApiException({
       status: 401,
       code: 'AUTH_REQUIRED',
@@ -535,47 +581,44 @@ export async function loginLocalAccount(input: {
     });
   }
 
-  // Privileged admin accounts require MFA verification (DATA-021)
+  // Privileged admin accounts & MFA-enrolled users require MFA verification (DATA-021)
   const hasAdminRoles = emailRow.account.adminRoleAssignments.length > 0;
   let mfaVerified = false;
   if (emailRow.account.localCredential.mfaEnabled || hasAdminRoles) {
     if (!input.totpCode || !/^\d{6}$/.test(input.totpCode)) {
-      if (hasAdminRoles) {
-        throw new ApiException({
-          status: 403,
-          code: 'MFA_REQUIRED',
-          message: '6-digit MFA verification code is required for privileged admin accounts.',
-        });
-      }
-    } else {
-      const secretRef = emailRow.account.localCredential.mfaTotpSecretRef;
-      const isLoopbackApp = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(
-        getConfig().appUrl
-      );
-      // Never allow dev MFA stub on non-loopback domains even if ALLOW_DEV_MFA_STUB is accidentally set.
-      const devStubAllowed =
-        process.env.NODE_ENV !== 'production' ||
-        (process.env.ALLOW_DEV_MFA_STUB === 'true' && isLoopbackApp);
+      throw new ApiException({
+        status: 403,
+        code: 'MFA_REQUIRED',
+        message: '6-digit MFA verification code is required for this account.',
+      });
+    }
+    const secretRef = emailRow.account.localCredential.mfaTotpSecretRef;
+    const isLoopbackApp = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(
+      getConfig().appUrl
+    );
+    // Never allow dev MFA stub on non-loopback domains even if ALLOW_DEV_MFA_STUB is accidentally set.
+    const devStubAllowed =
+      process.env.NODE_ENV !== 'production' ||
+      (process.env.ALLOW_DEV_MFA_STUB === 'true' && isLoopbackApp);
 
-      if (secretRef && secretRef.startsWith('totp:')) {
-        if (!verifyRfc6238Totp(secretRef, input.totpCode)) {
-          throw new ApiException({
-            status: 403,
-            code: 'MFA_REQUIRED',
-            message: 'Invalid 6-digit MFA verification code.',
-          });
-        }
-        mfaVerified = true;
-      } else if (devStubAllowed) {
-        mfaVerified = true;
-      } else if (hasAdminRoles) {
+    if (secretRef && secretRef.startsWith('totp:')) {
+      if (!verifyRfc6238Totp(emailRow.accountId, secretRef, input.totpCode)) {
         throw new ApiException({
           status: 403,
           code: 'MFA_REQUIRED',
-          message:
-            'Real TOTP MFA secret is not provisioned for this admin account in production mode.',
+          message: 'Invalid 6-digit MFA verification code.',
         });
       }
+      mfaVerified = true;
+    } else if (devStubAllowed) {
+      mfaVerified = true;
+    } else {
+      throw new ApiException({
+        status: 403,
+        code: 'MFA_REQUIRED',
+        message:
+          'Real TOTP MFA secret is not provisioned for this account in production mode.',
+      });
     }
   }
 

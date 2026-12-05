@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireAuth } from '@/lib/auth/session';
 import { assertUuid } from '@/lib/validation/parse';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { ApiException } from '@/lib/errors';
 import { generateOpaqueToken, sha256Hex } from '@/lib/crypto';
 
@@ -14,7 +14,7 @@ export async function POST(
   const requestId = resolveRequestId(req);
   try {
     const auth = await requireAuth(req);
-    checkRateLimit(req, 'auth', auth.accountId);
+    await checkRateLimitDistributed(req, 'auth', auth.accountId);
     const { emailId } = await context.params;
     assertUuid(emailId, 'emailId');
 

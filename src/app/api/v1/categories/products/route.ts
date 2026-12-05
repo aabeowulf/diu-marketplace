@@ -1,14 +1,14 @@
 import { NextRequest } from 'next/server';
 import { ensurePgliteMigrated, getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimitDistributed } from '@/lib/rate-limit';
 import { buildPageResult, parsePaginationParams } from '@/lib/pagination';
 import { assertUuid } from '@/lib/validation/parse';
 
 export async function GET(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
-    checkRateLimit(req, 'public');
+    await checkRateLimitDistributed(req, 'public');
     await ensurePgliteMigrated();
     const db = getDb();
     const parentId = req.nextUrl.searchParams.get('parentId');

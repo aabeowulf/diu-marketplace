@@ -5,11 +5,10 @@ import { appendAuditEvent, requireShopRole } from '@/lib/auth/session';
 import { assertUuid, validateRequestBody } from '@/lib/validation/parse';
 import { ChangeShopSlugRequestSchema } from '@/lib/validation/schemas';
 import { checkIdempotency } from '@/lib/idempotency';
-import { makeEtag, parseIfMatchVersion } from '@/lib/crypto';
+import { makeEtag, requireValidIfMatchVersion } from '@/lib/crypto';
 import { ApiException } from '@/lib/errors';
 import { enqueueOutboxEvent } from '@/domain/outbox/worker';
-
-const RESERVED_SLUGS = new Set(['admin', 'api', 'auth', 'me', 'shops', 'products', 'categories', 'tags']);
+import { RESERVED_SHOP_SLUGS } from '@/domain/shop/lifecycle';
 
 /**
  * POST /api/v1/shops/{shopId}/slug-change — changeShopSlug (WF-12, DATA-012, DATA-013)
@@ -34,13 +33,20 @@ export async function POST(
 
     const db = getDb();
     const shop = await db.shop.findUniqueOrThrow({ where: { id: shopId } });
-    const ifMatch = parseIfMatchVersion(req.headers.get('if-match'));
+    const ifMatch = requireValidIfMatchVersion(req.headers.get('if-match'));
     if (ifMatch !== null && ifMatch !== shop.rowVersion) {
       throw new ApiException({ status: 412, code: 'ETAG_MISMATCH', message: 'Stale shop version.' });
     }
+    if (shop.shopStatus === 'DELETION_PENDING' || shop.shopStatus === 'PERMANENTLY_DELETED') {
+      throw new ApiException({
+        status: shop.shopStatus === 'PERMANENTLY_DELETED' ? 410 : 409,
+        code: shop.shopStatus === 'PERMANENTLY_DELETED' ? 'GONE' : 'SHOP_NOT_ACTIVE',
+        message: 'Cannot change slug while shop is deleted or pending deletion.',
+      });
+    }
 
     const normalized = body.newSlug.trim().toLowerCase();
-    if (RESERVED_SLUGS.has(normalized)) {
+    if (RESERVED_SHOP_SLUGS.has(normalized)) {
       throw new ApiException({ status: 422, code: 'INVALID_SLUG', message: 'Slug is reserved.' });
     }
 
@@ -58,6 +64,7 @@ export async function POST(
     }
 
     const updated = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM shop WHERE id = ${shopId}::uuid FOR UPDATE`;
       const prevCurrent = await tx.shopSlugHistory.findFirst({ where: { shopId, isCurrent: true } });
       if (prevCurrent) {
         await tx.shopSlugHistory.update({

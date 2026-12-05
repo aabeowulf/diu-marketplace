@@ -185,8 +185,13 @@ export function ShopTeamTab({
                         size="sm"
                         variant="ghost"
                         onClick={async () => {
-                          await apiRequest(`/api/v1/shops/${shopId}/invitations/${inv.id}`, { method: 'DELETE' });
-                          await onReload();
+                          setErrMsg(null);
+                          try {
+                            await apiRequest(`/api/v1/shops/${shopId}/invitations/${inv.id}`, { method: 'DELETE' });
+                            await onReload();
+                          } catch (err) {
+                            setErrMsg(err instanceof Error ? err.message : 'Unable to revoke invitation.');
+                          }
                         }}
                       >
                         Revoke

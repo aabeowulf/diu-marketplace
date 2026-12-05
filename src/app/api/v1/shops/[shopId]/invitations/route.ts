@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { appendAuditEvent, requireShopRole } from '@/lib/auth/session';
-import { assertUuid, validateRequestBody } from '@/lib/validation/parse';
+import { assertUuid, parseEnumParam, validateRequestBody } from '@/lib/validation/parse';
 import { CreateShopInvitationRequestSchema } from '@/lib/validation/schemas';
 import { buildPageResult, parsePaginationParams } from '@/lib/pagination';
 import { checkIdempotency } from '@/lib/idempotency';
@@ -23,7 +23,11 @@ export async function GET(
     assertUuid(shopId, 'shopId');
     await requireShopRole(req, shopId, ['OWNER']);
 
-    const status = req.nextUrl.searchParams.get('status') as InvitationStatus | null;
+    const status = parseEnumParam(
+      req.nextUrl.searchParams.get('status'),
+      ['PENDING', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED'] as const,
+      'status'
+    ) as InvitationStatus | undefined;
     const db = getDb();
     const { limit, offset } = parsePaginationParams(req, `listShopInvitations:${shopId}`);
     const rows = await db.shopInvitation.findMany({

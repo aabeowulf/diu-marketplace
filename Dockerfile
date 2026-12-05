@@ -43,6 +43,7 @@ COPY --from=builder /app/scripts/next-run.mjs ./scripts/next-run.mjs
 COPY --from=builder /app/scripts/worker-run.mjs ./scripts/worker-run.mjs
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/package-lock.json ./package-lock.json
+COPY --from=builder /app/DIU_Marketplace_API_Contract_OpenAPI_v1.2-draft.yaml ./DIU_Marketplace_API_Contract_OpenAPI_v1.2-draft.yaml
 
 RUN mkdir -p /var/app/private-media-quarantine && chown -R nextjs:nodejs /var/app/private-media-quarantine
 USER nextjs

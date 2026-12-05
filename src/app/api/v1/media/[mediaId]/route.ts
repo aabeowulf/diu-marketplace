@@ -26,7 +26,7 @@ export async function GET(
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Media asset not found.' });
     }
 
-    if (asset.uploadedByAccountId !== auth.accountId && asset.shopId) {
+    if (asset.shopId) {
       await requireShopRole(req, asset.shopId, ['OWNER', 'MANAGER', 'EDITOR']);
     } else if (asset.uploadedByAccountId !== auth.accountId) {
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Media asset not found.' });
@@ -51,7 +51,7 @@ export async function DELETE(
     const db = getDb();
     const asset = await db.mediaAsset.findUnique({
       where: { id: mediaId },
-      include: { derivatives: true, _count: { select: { productMedia: true } } },
+      include: { derivatives: true },
     });
     if (!asset) {
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Media asset not found.' });
@@ -62,15 +62,24 @@ export async function DELETE(
       throw new ApiException({ status: 403, code: 'FORBIDDEN', message: 'Cannot delete another user media asset.' });
     }
 
-    if (asset._count.productMedia > 0) {
-      throw new ApiException({
-        status: 409,
-        code: 'CONFLICT',
-        message: 'Detach media asset from products before deleting.',
-      });
-    }
-
     await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM media_asset WHERE id = ${mediaId}::uuid FOR UPDATE`;
+      const fresh = await tx.mediaAsset.findUnique({
+        where: { id: mediaId },
+        include: {
+          _count: { select: { productMedia: true, shopLogoRefs: true, shopCoverRefs: true } },
+        },
+      });
+      if (!fresh || fresh.assetStatus === 'DELETED') {
+        throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Media asset not found.' });
+      }
+      if (fresh._count.productMedia > 0 || fresh._count.shopLogoRefs > 0 || fresh._count.shopCoverRefs > 0) {
+        throw new ApiException({
+          status: 409,
+          code: 'CONFLICT',
+          message: 'Detach media asset from products and shop branding before deleting.',
+        });
+      }
       await tx.mediaAsset.update({
         where: { id: mediaId },
         data: { assetStatus: 'DELETED', deletedAt: new Date() },

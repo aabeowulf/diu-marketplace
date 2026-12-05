@@ -115,6 +115,27 @@ export function serializeApiError(err: unknown, requestId: string): {
     };
   }
 
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'P2002'
+  ) {
+    return {
+      status: 409,
+      body: {
+        error: {
+          code: 'CONFLICT',
+          message: 'A conflicting resource record already exists.',
+          details: null,
+          retryable: false,
+          requestId,
+          timestamp: new Date().toISOString(),
+        },
+      },
+    };
+  }
+
   return {
     status: 500,
     body: {

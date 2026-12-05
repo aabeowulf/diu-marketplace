@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db';
 import { jsonError, jsonSuccess, resolveRequestId } from '@/lib/envelope';
 import { requireAdminCapability } from '@/lib/auth/session';
 import { buildPageResult, parsePaginationParams } from '@/lib/pagination';
-import { assertUuid } from '@/lib/validation/parse';
+import { assertUuid, parseIsoDateParam } from '@/lib/validation/parse';
 
 export async function GET(req: NextRequest) {
   const requestId = resolveRequestId(req);
@@ -13,8 +13,8 @@ export async function GET(req: NextRequest) {
     const actor = sp.get('actor');
     const target = sp.get('target');
     const action = sp.get('action');
-    const from = sp.get('from') ? new Date(sp.get('from')!) : undefined;
-    const to = sp.get('to') ? new Date(sp.get('to')!) : undefined;
+    const from = parseIsoDateParam(sp.get('from'), 'from');
+    const to = parseIsoDateParam(sp.get('to'), 'to');
     if (actor) assertUuid(actor, 'actor');
 
     const { limit, offset } = parsePaginationParams(req, 'listAuditEvents');

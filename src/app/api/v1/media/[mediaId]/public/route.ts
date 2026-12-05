@@ -24,10 +24,15 @@ export async function GET(
     const db = getDb();
     const asset = await db.mediaAsset.findUnique({
       where: { id: mediaId },
-      include: { derivatives: true },
+      include: { derivatives: true, shop: { select: { shopStatus: true } } },
     });
 
-    if (!asset || asset.assetStatus !== 'READY' || asset.scanResult !== 'CLEAN') {
+    if (
+      !asset ||
+      asset.assetStatus !== 'READY' ||
+      asset.scanResult !== 'CLEAN' ||
+      (asset.shop && asset.shop.shopStatus !== 'PUBLISHED')
+    ) {
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Approved media not found.' });
     }
 

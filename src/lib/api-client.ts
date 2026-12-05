@@ -58,8 +58,17 @@ export async function apiRequest<T>(
   const json = await res.json().catch(() => null);
   if (!res.ok) {
     const errObj = json?.error;
+    const detailSuffix =
+      Array.isArray(errObj?.details) && errObj.details.length > 0
+        ? ` (${errObj.details
+            .map((d: { path?: string; message?: string }) =>
+              d.path ? `${d.path}: ${d.message ?? ''}` : d.message ?? ''
+            )
+            .filter(Boolean)
+            .join('; ')})`
+        : '';
     const error = new Error(
-      errObj?.message ?? `Request failed with status ${res.status}`
+      `${errObj?.message ?? `Request failed with status ${res.status}`}${detailSuffix}`
     ) as ApiClientError;
     error.status = res.status;
     error.code = errObj?.code ?? 'REQUEST_FAILED';
@@ -68,8 +77,8 @@ export async function apiRequest<T>(
   }
 
   return {
-    data: json.data as T,
-    page: json.page,
+    data: (json?.data ?? null) as T,
+    page: json?.page,
     etag: res.headers.get('etag'),
   };
 }

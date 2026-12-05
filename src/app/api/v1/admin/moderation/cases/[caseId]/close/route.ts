@@ -26,7 +26,10 @@ export async function POST(
     const updated = await db.$transaction(async (tx) => {
       const next = await tx.moderationCase.update({
         where: { id: caseId },
-        data: { caseStatus: body.outcome, closedAt: new Date() },
+        data: {
+          caseStatus: body.outcome,
+          closedAt: body.outcome === 'ESCALATED' ? null : new Date(),
+        },
       });
       await appendAuditEvent(tx, {
         actorType: 'ACCOUNT',

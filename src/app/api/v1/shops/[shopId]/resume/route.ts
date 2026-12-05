@@ -8,6 +8,7 @@ import { makeEtag, parseIfMatchVersion } from '@/lib/crypto';
 import { ApiException } from '@/lib/errors';
 import { toShopManagementDto } from '@/domain/catalogue/projections';
 import { enqueueOutboxEvent } from '@/domain/outbox/worker';
+import { activeEligibilityWhere } from '@/domain/shop/lifecycle';
 
 export async function POST(
   req: NextRequest,
@@ -40,7 +41,7 @@ export async function POST(
     }
     const ownerId = shop.memberships[0]?.accountId;
     const ownerElig = ownerId
-      ? await db.eligibilityCase.findFirst({ where: { accountId: ownerId, isCurrent: true, caseStatus: 'ELIGIBLE' } })
+      ? await db.eligibilityCase.findFirst({ where: { accountId: ownerId, ...activeEligibilityWhere() } })
       : null;
     if (!ownerElig) {
       throw new ApiException({ status: 403, code: 'ELIGIBILITY_REQUIRED', message: 'Owner eligibility required to resume shop.' });

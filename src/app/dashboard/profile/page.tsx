@@ -47,38 +47,54 @@ export default function ProfilePage() {
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
     setMsg(null);
-    const res = await apiRequest<AccountDTO>('/api/v1/me', {
-      method: 'PATCH',
-      body: { displayName, locale },
-    });
-    setAccount(res.data);
-    setMsg('Profile updated.');
+    setError(null);
+    try {
+      const res = await apiRequest<AccountDTO>('/api/v1/me', {
+        method: 'PATCH',
+        body: { displayName, locale },
+      });
+      setAccount(res.data);
+      setMsg('Profile updated.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save profile.');
+    }
   }
 
   async function addEmail(e: React.FormEvent) {
     e.preventDefault();
     setMsg(null);
-    const res = await apiRequest<{ id: string; devVerificationToken?: string }>('/api/v1/me/emails', {
-      method: 'POST',
-      body: { email: newEmail },
-    });
-    setNewEmail('');
-    setConfirmEmailId(res.data.id);
-    if (res.data.devVerificationToken) setConfirmToken(res.data.devVerificationToken);
-    setMsg('Verification challenge created.');
-    await load();
+    setError(null);
+    try {
+      const res = await apiRequest<{ id: string; devVerificationToken?: string }>('/api/v1/me/emails', {
+        method: 'POST',
+        body: { email: newEmail },
+      });
+      setNewEmail('');
+      setConfirmEmailId(res.data.id);
+      if (res.data.devVerificationToken) setConfirmToken(res.data.devVerificationToken);
+      setMsg('Verification challenge created.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to add email.');
+    }
   }
 
   async function confirmEmail(e: React.FormEvent) {
     e.preventDefault();
-    await apiRequest(`/api/v1/me/emails/${confirmEmailId}/verification/confirm`, {
-      method: 'POST',
-      body: { token: confirmToken },
-    });
-    setConfirmEmailId('');
-    setConfirmToken('');
-    setMsg('Email verified.');
-    await load();
+    setMsg(null);
+    setError(null);
+    try {
+      await apiRequest(`/api/v1/me/emails/${confirmEmailId}/verification/confirm`, {
+        method: 'POST',
+        body: { token: confirmToken },
+      });
+      setConfirmEmailId('');
+      setConfirmToken('');
+      setMsg('Email verified.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Email verification failed.');
+    }
   }
 
   return (

@@ -87,17 +87,16 @@ export async function POST(
       targetAccountId: body.targetAccountId,
       targetMembershipId: body.targetMembershipId,
       note: body.note,
+      onBeforeCommit: idem.commitRecord
+        ? async (tx, transferId) => {
+            await idem.commitRecord!(tx, {
+              statusCode: 202,
+              resourceType: 'SHOP_OWNERSHIP_TRANSFER',
+              resourceId: transferId,
+            });
+          }
+        : undefined,
     });
-
-    if (idem.commitRecord) {
-      await db.$transaction(async (tx) => {
-        await idem.commitRecord!(tx, {
-          statusCode: 202,
-          resourceType: 'SHOP_OWNERSHIP_TRANSFER',
-          resourceId: transfer.id,
-        });
-      });
-    }
 
     return jsonSuccess(toOwnershipTransferDto(transfer), { requestId, status: 202 });
   } catch (err) {
