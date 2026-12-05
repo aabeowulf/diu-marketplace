@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import zlib from 'node:zlib';
 import { ensurePgliteMigrated, getDb } from '../src/lib/db';
 import { hashPassword, sha256Hex } from '../src/lib/crypto';
@@ -118,14 +116,6 @@ function getSeedMediaKeys(spec: SeedMediaSpec) {
 }
 
 async function ensureSeedMediaObjects(): Promise<Map<SeedMediaSpec['key'], { spec: SeedMediaSpec; pngBuf: Buffer; checksum: string }>> {
-  const cfg = getConfig();
-  if (cfg.mediaStorageBackend === 's3') {
-    await ensureS3PrivateBuckets();
-  } else {
-    fs.mkdirSync(path.resolve(process.cwd(), cfg.mediaStorageRoot, 'approved'), { recursive: true });
-    fs.mkdirSync(path.resolve(process.cwd(), cfg.mediaStorageRoot, 'quarantine'), { recursive: true });
-  }
-
   const prepared = new Map<SeedMediaSpec['key'], { spec: SeedMediaSpec; pngBuf: Buffer; checksum: string }>();
   for (const spec of SEED_MEDIA_SPECS) {
     const pngBuf = createSamplePngBuffer(spec.rgb[0], spec.rgb[1], spec.rgb[2]);
@@ -146,8 +136,6 @@ async function repairSeedOwnedMediaObjects(
   resolvedBooksShopId: string
 ): Promise<void> {
   const db = getDb();
-  const cfg = getConfig();
-  if (cfg.mediaStorageBackend !== 's3') return;
 
   const specById = new Map(SEED_MEDIA_SPECS.map((s) => [s.id, s]));
   const specByAltText = new Map(SEED_MEDIA_SPECS.map((s) => [s.altText, s]));

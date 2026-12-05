@@ -4,6 +4,10 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  deletePrivateObject,
+  getPrivateObject,
+} from '../../src/lib/integrations/storage';
+import {
   ensurePgliteMigrated,
   getDb,
   resetTestDatabase,
@@ -110,77 +114,87 @@ describe('PostgreSQL 16 Staging Schema, Constraints, Transactions & Recovery', (
       /chk_product_price_mode/
     );
     const validProductId = crypto.randomUUID();
-    await db.$executeRaw`
-      INSERT INTO product (id, shop_id, product_category_id, title, short_description, pricing_mode, base_price, product_status, created_by_account_id, updated_at)
-      VALUES (${validProductId}::uuid, ${shop.id}::uuid, ${prodCat.id}::uuid, 'Finite Price Product', 'Valid finite price', 'FIXED_PRICE'::"PricingMode", 150.00, 'DRAFT'::"ProductStatus", ${admin.id}::uuid, NOW())
-    `;
-
+    const finiteVariantId = crypto.randomUUID();
     const existingProd = await db.product.findFirstOrThrow();
-    await assert.rejects(
-      () =>
-        db.$executeRaw`
-          INSERT INTO product_variant (id, product_id, variant_label, option_values, price_override)
-          VALUES (${crypto.randomUUID()}::uuid, ${existingProd.id}::uuid, 'NaN Variant', '{}'::jsonb, 'NaN'::numeric)
-        `,
-      /chk_product_variant_price_positive/
-    );
-    await db.$executeRaw`
-      INSERT INTO product_variant (id, product_id, variant_label, option_values, price_override)
-      VALUES (${crypto.randomUUID()}::uuid, ${existingProd.id}::uuid, 'Finite Variant', '{}'::jsonb, 199.00)
-    `;
-
-    // Scoped policy uniqueness across distinct scope_id values + NULLS NOT DISTINCT for GLOBAL (migration 0003)
     const catA = crypto.randomUUID();
     const catB = crypto.randomUUID();
-    await db.platformPolicy.create({
-      data: {
-        policyKey: 'category_test_policy',
-        scopeType: 'PRODUCT_CATEGORY',
-        scopeId: catA,
-        policyValue: { enabled: true },
-        version: 1,
-        updatedByAccountId: admin.id,
-      },
-    });
-    await db.platformPolicy.create({
-      data: {
-        policyKey: 'category_test_policy',
-        scopeType: 'PRODUCT_CATEGORY',
-        scopeId: catB,
-        policyValue: { enabled: false },
-        version: 1,
-        updatedByAccountId: admin.id,
-      },
-    });
     const globalTestKey = `global_test_policy_${crypto.randomUUID().slice(0, 8)}`;
-    await db.platformPolicy.create({
-      data: {
-        policyKey: globalTestKey,
-        scopeType: 'GLOBAL',
-        scopeId: null,
-        policyValue: { maxMembers: 10 },
-        version: 1,
-        updatedByAccountId: admin.id,
-      },
-    });
-    await assert.rejects(
-      () =>
-        db.platformPolicy.create({
-          data: {
-            policyKey: globalTestKey,
-            scopeType: 'GLOBAL',
-            scopeId: null,
-            policyValue: { maxMembers: 12 },
-            version: 1,
-            updatedByAccountId: admin.id,
-          },
-        }),
-      (err: unknown) =>
-        typeof err === 'object' &&
-        err !== null &&
-        'code' in err &&
-        (err as { code?: string }).code === 'P2002'
-    );
+
+    try {
+      await db.$executeRaw`
+        INSERT INTO product (id, shop_id, product_category_id, title, short_description, pricing_mode, base_price, product_status, created_by_account_id, updated_at)
+        VALUES (${validProductId}::uuid, ${shop.id}::uuid, ${prodCat.id}::uuid, 'Finite Price Product', 'Valid finite price', 'FIXED_PRICE'::"PricingMode", 150.00, 'DRAFT'::"ProductStatus", ${admin.id}::uuid, NOW())
+      `;
+
+      await assert.rejects(
+        () =>
+          db.$executeRaw`
+            INSERT INTO product_variant (id, product_id, variant_label, option_values, price_override)
+            VALUES (${crypto.randomUUID()}::uuid, ${existingProd.id}::uuid, 'NaN Variant', '{}'::jsonb, 'NaN'::numeric)
+          `,
+        /chk_product_variant_price_positive/
+      );
+      await db.$executeRaw`
+        INSERT INTO product_variant (id, product_id, variant_label, option_values, price_override)
+        VALUES (${finiteVariantId}::uuid, ${existingProd.id}::uuid, 'Finite Variant', '{}'::jsonb, 199.00)
+      `;
+
+      // Scoped policy uniqueness across distinct scope_id values + NULLS NOT DISTINCT for GLOBAL (migration 0003)
+      await db.platformPolicy.create({
+        data: {
+          policyKey: 'category_test_policy',
+          scopeType: 'PRODUCT_CATEGORY',
+          scopeId: catA,
+          policyValue: { enabled: true },
+          version: 1,
+          updatedByAccountId: admin.id,
+        },
+      });
+      await db.platformPolicy.create({
+        data: {
+          policyKey: 'category_test_policy',
+          scopeType: 'PRODUCT_CATEGORY',
+          scopeId: catB,
+          policyValue: { enabled: false },
+          version: 1,
+          updatedByAccountId: admin.id,
+        },
+      });
+      await db.platformPolicy.create({
+        data: {
+          policyKey: globalTestKey,
+          scopeType: 'GLOBAL',
+          scopeId: null,
+          policyValue: { maxMembers: 10 },
+          version: 1,
+          updatedByAccountId: admin.id,
+        },
+      });
+      await assert.rejects(
+        () =>
+          db.platformPolicy.create({
+            data: {
+              policyKey: globalTestKey,
+              scopeType: 'GLOBAL',
+              scopeId: null,
+              policyValue: { maxMembers: 12 },
+              version: 1,
+              updatedByAccountId: admin.id,
+            },
+          }),
+        (err: unknown) =>
+          typeof err === 'object' &&
+          err !== null &&
+          'code' in err &&
+          (err as { code?: string }).code === 'P2002'
+      );
+    } finally {
+      await db.productVariant.deleteMany({ where: { id: finiteVariantId } });
+      await db.product.deleteMany({ where: { id: validProductId } });
+      await db.platformPolicy.deleteMany({
+        where: { policyKey: { in: ['category_test_policy', globalTestKey] } },
+      });
+    }
 
     // Transaction rollback check: aborted transaction must persist zero rows
     const testAcctId = crypto.randomUUID();
@@ -194,6 +208,64 @@ describe('PostgreSQL 16 Staging Schema, Constraints, Transactions & Recovery', (
     );
     const lingering = await db.account.findUnique({ where: { id: testAcctId } });
     assert.equal(lingering, null);
+  });
+
+  it('skips idempotently on re-seed, repairs missing seed media, and ignores non-seed assets', async () => {
+    const db = getDb();
+    const seedDeriv = await db.mediaDerivative.findFirstOrThrow({
+      where: {
+        mediaAssetId: '00000000-0000-4000-8000-000000000101',
+        derivativeKind: 'CARD',
+      },
+    });
+    const uploader = await db.account.findFirstOrThrow();
+    const nonSeedAssetId = crypto.randomUUID();
+    const nonSeedDerivKey = `approved/test-non-seed/${nonSeedAssetId}_card.png`;
+
+    await db.mediaAsset.create({
+      data: {
+        id: nonSeedAssetId,
+        uploadedByAccountId: uploader.id,
+        storageProviderKey: 'local_fs',
+        bucketKey: `quarantine/test-non-seed/${nonSeedAssetId}.png`,
+        originalFilename: 'user-upload.png',
+        declaredMimeType: 'image/png',
+        detectedMimeType: 'image/png',
+        fileSizeBytes: BigInt(128),
+        sha256Checksum: '0'.repeat(64),
+        assetStatus: 'READY',
+        scanResult: 'CLEAN',
+      },
+    });
+    await db.mediaDerivative.create({
+      data: {
+        mediaAssetId: nonSeedAssetId,
+        derivativeKind: 'CARD',
+        storageObjectKey: nonSeedDerivKey,
+        mimeType: 'image/png',
+        fileSizeBytes: BigInt(128),
+        widthPx: 64,
+        heightPx: 64,
+      },
+    });
+
+    try {
+      await deletePrivateObject('approved', seedDeriv.storageObjectKey);
+      assert.equal(await getPrivateObject('approved', seedDeriv.storageObjectKey), null);
+
+      await runSeed();
+
+      const restored = await getPrivateObject('approved', seedDeriv.storageObjectKey);
+      assert.ok(restored && restored.length > 0, 'Seed derivative should be restored');
+      assert.equal(
+        await getPrivateObject('approved', nonSeedDerivKey),
+        null,
+        'Non-seed missing derivative must not be overwritten by seed repair'
+      );
+    } finally {
+      await db.mediaDerivative.deleteMany({ where: { mediaAssetId: nonSeedAssetId } });
+      await db.mediaAsset.deleteMany({ where: { id: nonSeedAssetId } });
+    }
   });
 
   it('handles concurrent reads/updates and database connection pool recovery cleanly', async () => {
@@ -215,5 +287,53 @@ describe('PostgreSQL 16 Staging Schema, Constraints, Transactions & Recovery', (
     }
     const recovered = await verifyDatabaseConnection();
     assert.equal(recovered.engine, usingRealPostgres ? 'postgresql' : 'pglite');
+  });
+
+  it('rejects partial seed state before writing seed media files', async () => {
+    const tmpMediaRel = `./storage/test-seed-partial-${crypto.randomUUID().slice(0, 8)}`;
+    const tmpMediaAbs = path.resolve(process.cwd(), tmpMediaRel);
+    const prevEnv = {
+      NODE_ENV: process.env.NODE_ENV,
+      USE_PGLITE: process.env.USE_PGLITE,
+      PGLITE_DATA_DIR: process.env.PGLITE_DATA_DIR,
+      MEDIA_STORAGE_ROOT: process.env.MEDIA_STORAGE_ROOT,
+      MEDIA_STORAGE_BACKEND: process.env.MEDIA_STORAGE_BACKEND,
+    };
+
+    try {
+      await resetTestDatabase();
+      Object.assign(process.env, {
+        NODE_ENV: 'test',
+        USE_PGLITE: 'true',
+        PGLITE_DATA_DIR: 'memory://',
+        MEDIA_STORAGE_ROOT: tmpMediaRel,
+        MEDIA_STORAGE_BACKEND: 'local_fs',
+      });
+      await ensurePgliteMigrated();
+      const db = getDb();
+      await db.adminRole.create({
+        data: {
+          roleKey: 'ELIGIBILITY_REVIEWER',
+          roleName: 'Eligibility Reviewer',
+          isPrivileged: true,
+          isActive: true,
+        },
+      });
+
+      await assert.rejects(() => runSeed(), /incomplete partial seed state/);
+      assert.equal(fs.existsSync(tmpMediaAbs), false);
+    } finally {
+      await resetTestDatabase();
+      for (const [key, val] of Object.entries(prevEnv)) {
+        if (val === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = val;
+        }
+      }
+      if (fs.existsSync(tmpMediaAbs)) {
+        fs.rmSync(tmpMediaAbs, { recursive: true, force: true });
+      }
+    }
   });
 });
