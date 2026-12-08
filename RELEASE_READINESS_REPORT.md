@@ -1,13 +1,19 @@
 # DIU Marketplace — Independent Release Readiness Audit Report
 
-**Audit Date:** 2026-12-08 (Live Linux Staging Acceptance — CI Run `#47997020189`)  
+**Audit Date:** 2026-12-08 (Institutional Staging Provisioning Phase — Post CI Run `#47997020189`)  
 **Target Release Candidate:** DIU Marketplace v1.0.0 (`Retro-Futurist Editorial Marketplace` UI Transformation)  
-**Audit Scope:** Full live containerized staging verification on authorized GitHub Actions `ubuntu-latest` Linux Docker runner (`staging/live-acceptance` @ `4394da9`, Run `#47997020189`), covering all 5 `docker-compose.staging.yml` containers (`PostgreSQL 16.16`, `Redis 7.4.12`, `SeaweedFS 4.56 S3`, `Mailpit v1.34.1`, `ClamAV 1.5.5`), Prisma migrations `0001..0004`, synthetic seed, `STAGING_SERVICES_LIVE=true` (`5/5`), live Redis TOTP/MFA replay + WebP/ClamAV/S3 + mocked OIDC callback replay (`16/16`), plus full Playwright/security/build CI gates (`G1/G2`, `G3`, `G4`).  
-**Governance Rules:** Zero UI redesigns, zero OpenAPI DTO/auth boundary weakening, zero destructive DB resets on pre-existing data, and **no production deployment** were performed.
+**Audit Scope:** Containerized CI staging evidence (`staging/live-acceptance` @ `4394da9`, Run `#47997020189`, doc sync `5987421`) plus full institutional staging provisioning requirements for DIU OIDC SSO, managed infrastructure, GitHub Environment secrets/variables, and persistent staging host topology (documented in [INSTITUTIONAL_STAGING_PROVISIONING.md](file:///F:/Projects/DIU%20Marketplace/INSTITUTIONAL_STAGING_PROVISIONING.md)).  
+**Governance Rules:** Zero UI redesigns, zero OpenAPI DTO/auth boundary weakening, zero real secrets committed or requested in chat, and **no production deployment** were performed.
 
 ---
 
 ## Executive Release Determination
+
+- **CI containerized staging acceptance:** **PASSED** (`GitHub Actions Run #47997020189`: `G1/G2`, `G3`, `G4`; `5/5` live container tests + `16/16` live Postgres/Redis/S3/ClamAV workflow/adapter tests)
+- **Live DIU OIDC:** **NOT TESTED**
+- **External production services:** **NOT TESTED**
+- **Persistent institutional staging:** **PENDING**
+- **Production release:** **NO-GO**
 
 | Gate | Status | Summary |
 | :--- | :--- | :--- |
@@ -182,5 +188,31 @@ Use this checklist before promoting to shared staging or evaluating production c
 | **4. OIDC Institutional SSO (`sso.diu.edu.bd`)** | **NOT TESTED** (External) | Client code/JWKS/PKCE/replay checks pass cleanly (`adapters.test.ts` + `workflows-api.test.ts`); real university SSO endpoints & credentials remain externally unprovisioned. |
 
 ### 8.3 Staging Acceptance Decision & Production Prerequisites
-- **CONTAINERIZED STAGING ACCEPTANCE:** **PASSED** for the 5-service Docker Compose staging stack (`PostgreSQL 16.16`, `Redis 7.4.12`, `SeaweedFS 4.56`, `Mailpit v1.34.1`, `ClamAV 1.5.5`) on authorized GitHub Actions `ubuntu-latest` CI Run `#47997020189` (branch `staging/live-acceptance` @ `4394da9`). **Full institutional OIDC & persistent staging host cutover remain NOT TESTED / UNPROVISIONED.**
-- **Mandatory Production Prerequisites:** Live Postgres 16 TLS + PITR + migrations `0001..0004`, Redis 7 cluster (`RATE_LIMIT_BACKEND=redis` + distributed TOTP replay store), private S3/R2 buckets (`MEDIA_STORAGE_BACKEND=s3`), ClamAV daemon (`MEDIA_SCANNER_MODE=clamav` + `freshclam`), TLS-authenticated SMTP/SES (`EMAIL_ADAPTER_MODE=smtp`), live DIU OIDC credentials (`DIU_OIDC_ENABLED=true`, `DIU_OIDC_ISSUER`, client keys), enrolled admin `totp_enc:v1:` secrets (`ALLOW_DEV_MFA_STUB` disabled), and `npm run verify:prod-env` exit `0`. **NO-GO FOR PRODUCTION.**
+- **CONTAINERIZED STAGING ACCEPTANCE:** **PASSED** for the 5-service Docker Compose staging stack (`PostgreSQL 16.16`, `Redis 7.4.12`, `SeaweedFS 4.56`, `Mailpit v1.34.1`, `ClamAV 1.5.5`) on authorized GitHub Actions `ubuntu-latest` CI Run `#47997020189` (branch `staging/live-acceptance` @ `4394da9`, report baseline `5987421`).
+- **PERSISTENT INSTITUTIONAL STAGING:** **PENDING** — external managed services, DNS/TLS ingress, and live DIU OIDC credentials are required before persistent staging acceptance.
+- **PRODUCTION RELEASE:** **NO-GO** (see Section 9 and [INSTITUTIONAL_STAGING_PROVISIONING.md](file:///F:/Projects/DIU%20Marketplace/INSTITUTIONAL_STAGING_PROVISIONING.md)).
+
+---
+
+## 9. Institutional Staging Provisioning Checklist & Required Approvals
+
+Full specification, GitHub Environment secret/variable inventory, and architecture constraints are documented in [INSTITUTIONAL_STAGING_PROVISIONING.md](file:///F:/Projects/DIU%20Marketplace/INSTITUTIONAL_STAGING_PROVISIONING.md).
+
+### 9.1 Persistent Staging Provisioning Checklist
+- [ ] **DIU OIDC Sandbox/Staging Registration (DIU IT):** Register confidential PKCE `S256` client, supply `DIU_OIDC_ISSUER`, `DIU_OIDC_CLIENT_ID`, `DIU_OIDC_CLIENT_SECRET`, allowlist `https://<STAGING_DOMAIN>/api/v1/auth/oidc/callback`, approve `openid profile email` scopes, verify `@diu.edu.bd` / `@s.diu.edu.bd` & `email_verified` claims, and verify non-auto-`ELIGIBLE` onboarding (`SUBMITTED` case + admin MFA step-up isolation).
+- [ ] **Managed PostgreSQL 16 + PITR:** Provision isolated staging DB (`sslmode=require`, daily snapshots + tested restore drill, separate `migrator` DDL vs `runner` DML roles, pool `max: 15`, `USE_PGLITE=false`), run `npx prisma migrate deploy` (`0001..0004`), and prohibit synthetic demo seeds on production.
+- [ ] **Production-Grade Redis 7+:** Provision private-subnet Redis with `AUTH`/ACL, `rediss://` TLS (or private VPC), and `maxmemory-policy noeviction` so `diu:mfa:totp:*` and `diu:oidc:tx:*` replay locks cannot be evicted.
+- [ ] **Private S3 / R2 Object Storage & IAM:** Create private `S3_BUCKET_QUARANTINE` + `S3_BUCKET_APPROVED` buckets (`BlockPublicAcls` / `BlockPublicPolicy`), path-style HTTPS `S3_ENDPOINT`, least-privilege bucket IAM keys, and lifecycle expiry on unapproved quarantine rejects.
+- [ ] **Authenticated TLS SMTP Relay:** Provision institutional SMTP/SES (`465` `SMTP_SECURE=true` or `587` `STARTTLS`), publish SPF/DKIM/DMARC records for `SMTP_FROM`, and schedule `npm run worker:outbox`.
+- [ ] **ClamAV Operations:** Deploy internal `clamav/clamav:1.5.5` (`>= 2 GB` RAM, TCP `3310`, `MEDIA_SCANNER_MODE=clamav`) with automated `freshclam` signature updates and `clamdcheck.sh` monitoring.
+- [ ] **GitHub Actions `staging` Environment Secrets & Validation:** Populate all Secret/Variable entries listed in [INSTITUTIONAL_STAGING_PROVISIONING.md §3](file:///F:/Projects/DIU%20Marketplace/INSTITUTIONAL_STAGING_PROVISIONING.md) in Secret Manager / GitHub `staging` Environment (`ALLOW_DEV_MFA_STUB` unset/`false`), and verify `NODE_ENV=production npm run verify:prod-env` exits `0`.
+- [ ] **Persistent Host DNS, TLS, Observability & Live Acceptance:** Bind persistent HTTPS staging hostname, forward trusted proxy headers (`X-Forwarded-For`), verify `/api/v1/health` (`deadLetterJobs: 0`), enroll real `totp_enc:v1:` admin TOTP secrets, execute live DIU OIDC + SMTP + S3 + ClamAV acceptance tests, and inspect logs for zero PII/secret leakage.
+
+### 9.2 Required External Stakeholders & Sign-Offs
+
+| Stakeholder | Required Deliverable / Approval Before Cutover |
+| :--- | :--- |
+| **DIU IT / Identity Team** | Live OIDC Issuer URL, confidential staging/prod client credentials, callback allowlist, claim schema verification, and written OIDC cutover approval (`DIU_OIDC_ENABLED=true`). |
+| **Infrastructure / Cloud Ops** | Managed PostgreSQL 16 (TLS + PITR), Redis 7 (`noeviction`), private path-style S3/R2 buckets + IAM keys, TLS SMTP relay + SPF/DKIM/DMARC, ClamAV (`freshclam`), and persistent staging DNS/TLS ingress. |
+| **Security Administrator** | Generation of high-entropy `SESSION_SECRET`/`CSRF_SECRET`, `ALLOW_DEV_MFA_STUB=false` verification, hardware/app TOTP enrollment for all admin roles, `npm run verify:prod-env` exit `0`, and `migrator`-only dependency exception sign-off ([DIU_INSTITUTIONAL_PRODUCTION_HANDOFF.md](file:///F:/Projects/DIU%20Marketplace/DIU_INSTITUTIONAL_PRODUCTION_HANDOFF.md)). |
+| **Legal / Platform Governance** | Written ratification of `ANALYTICS_RAW_TTL_DAYS` (14 vs 30 days), `SHOP_DELETION_RECOVERY_DAYS`, `GRADUATION_GRACE_DAYS`, `GAP-02` ownership transfers, `GAP-06` invitation TTLs, and `GAP-20` lifecycle disclosures. |
