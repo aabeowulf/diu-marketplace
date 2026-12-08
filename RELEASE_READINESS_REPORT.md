@@ -1,15 +1,15 @@
 # DIU Marketplace — Independent Release Readiness Audit Report
 
-**Audit Date:** 2026-12-08 (Institutional Staging Provisioning Phase — Post CI Run `#47997020189`)  
+**Audit Date:** 2026-12-08 (Master Mission Audit — CI Runs `#47997020189` & `#48017747567`)  
 **Target Release Candidate:** DIU Marketplace v1.0.0 (`Retro-Futurist Editorial Marketplace` UI Transformation)  
-**Audit Scope:** Containerized CI staging evidence (`staging/live-acceptance` @ `4394da9`, Run `#47997020189`, doc sync `5987421`) plus full institutional staging provisioning requirements for DIU OIDC SSO, managed infrastructure, GitHub Environment secrets/variables, and persistent staging host topology (documented in [INSTITUTIONAL_STAGING_PROVISIONING.md](file:///F:/Projects/DIU%20Marketplace/INSTITUTIONAL_STAGING_PROVISIONING.md)).  
+**Audit Scope:** Containerized CI staging evidence (`staging/live-acceptance` @ `4394da9` Run `#47997020189` and hardened CI workflow @ `89019e0` Run `#48017747567` with pinned action SHAs, least-privilege `contents: read`, and two-pass migration idempotency) plus full operational/provisioning suite ([INSTITUTIONAL_STAGING_PROVISIONING.md](file:///F:/Projects/DIU%20Marketplace/INSTITUTIONAL_STAGING_PROVISIONING.md), [FINAL_PROJECT_COMPLETION_REPORT.md](file:///F:/Projects/DIU%20Marketplace/FINAL_PROJECT_COMPLETION_REPORT.md)).  
 **Governance Rules:** Zero UI redesigns, zero OpenAPI DTO/auth boundary weakening, zero real secrets committed or requested in chat, and **no production deployment** were performed.
 
 ---
 
 ## Executive Release Determination
 
-- **CI containerized staging acceptance:** **PASSED** (`GitHub Actions Run #47997020189`: `G1/G2`, `G3`, `G4`; `5/5` live container tests + `16/16` live Postgres/Redis/S3/ClamAV workflow/adapter tests)
+- **CI containerized staging acceptance:** **PASSED** (`GitHub Actions Runs #47997020189 & #48017747567`: `G1/G2`, `G3`, `G4`; `5/5` live container tests + `16/16` live Postgres/Redis/S3/ClamAV workflow/adapter tests)
 - **Live DIU OIDC:** **NOT TESTED**
 - **External production services:** **NOT TESTED**
 - **Persistent institutional staging:** **PENDING**
