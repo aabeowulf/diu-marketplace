@@ -887,11 +887,13 @@ describe('Isolated External Integration Adapters (Protocol & Fail-Closed Verific
       // F-04: In production mode, OIDC transaction replay protection MUST fail closed (503) if Redis is unavailable/disabled
       const prevNodeEnv = process.env.NODE_ENV;
       const prevRateBackend = process.env.RATE_LIMIT_BACKEND;
+      const prevRedisUrl = process.env.REDIS_URL;
       const prevSessSecret = process.env.SESSION_SECRET;
       const prevCsrfSecret = process.env.CSRF_SECRET;
       try {
         (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
         process.env.RATE_LIMIT_BACKEND = 'memory';
+        delete process.env.REDIS_URL;
         process.env.SESSION_SECRET = 'test-prod-session-secret-minimum-32-chars-01';
         process.env.CSRF_SECRET = 'test-prod-csrf-secret-minimum-32-chars-02';
         await assert.rejects(
@@ -903,6 +905,8 @@ describe('Isolated External Integration Adapters (Protocol & Fail-Closed Verific
         else (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
         if (prevRateBackend === undefined) delete process.env.RATE_LIMIT_BACKEND;
         else process.env.RATE_LIMIT_BACKEND = prevRateBackend;
+        if (prevRedisUrl === undefined) delete process.env.REDIS_URL;
+        else process.env.REDIS_URL = prevRedisUrl;
         if (prevSessSecret === undefined) delete process.env.SESSION_SECRET;
         else process.env.SESSION_SECRET = prevSessSecret;
         if (prevCsrfSecret === undefined) delete process.env.CSRF_SECRET;

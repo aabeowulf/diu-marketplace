@@ -331,6 +331,7 @@ jobs:
           S3_ACCESS_KEY_ID: diu_staging_minio
           S3_SECRET_ACCESS_KEY: diu_staging_minio_secret_key
         run: |
+          set -o pipefail
           node -e '
             const u = new URL(process.env.DATABASE_URL);
             if (u.hostname !== "127.0.0.1" || u.pathname !== "/diu_marketplace_staging") {
@@ -370,6 +371,7 @@ jobs:
           CSRF_SECRET: ci-staging-csrf-secret-32chars-minimum-02
           STAGING_SERVICES_LIVE: "true"
         run: |
+          set -o pipefail
           npx tsx --test tests/integration/staging-services.test.ts | tee ci-logs/staging-services-live.log
 
       - name: Verify TOTP, Redis MFA Replay Protection, WebP/ClamAV Pipeline & OIDC Against Live Staging Services
@@ -392,6 +394,7 @@ jobs:
           SESSION_SECRET: ci-staging-session-secret-32chars-minimum-01
           CSRF_SECRET: ci-staging-csrf-secret-32chars-minimum-02
         run: |
+          set -o pipefail
           npx tsx --test tests/integration/workflows-api.test.ts tests/integration/adapters.test.ts | tee ci-logs/live-workflows-and-adapters.log
 
       - name: Upload Live Staging Logs & Health Evidence
