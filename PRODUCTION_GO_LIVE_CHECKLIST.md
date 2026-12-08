@@ -8,7 +8,8 @@ This checklist governs transition from the verified local Docker staging build t
 
 - [ ] `npm run typecheck` (`0` errors)
 - [ ] `npm run lint` (`0` errors, `0` warnings)
-- [ ] `npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts` (all tests pass against target PostgreSQL 16+)
+- [ ] `npm run verify:openapi` (`107` HTTP ops parity across `89` OpenAPI v1.2-draft + `18` extensions & `API_AUDIT_MATRIX.csv`, `0` drift)
+- [ ] `npx tsx --test tests/unit/*.test.ts tests/integration/*.test.ts` & `npm run test:e2e` (all tests pass against target PostgreSQL 16+)
 - [ ] `npm run build` completes without errors
 - [ ] `npm audit --omit=dev` reviewed against vulnerability policy (see [FINAL_SECURITY_REVIEW.md](./FINAL_SECURITY_REVIEW.md))
 - [ ] Verify zero `TODO`/`FIXME` blockers and zero test/dev credentials in tracked files
@@ -21,7 +22,7 @@ This checklist governs transition from the verified local Docker staging build t
 - [ ] Provision **Managed Redis 7+** for distributed multi-replica rate limiting (`RATE_LIMIT_BACKEND=redis`)
 - [ ] Provision **Private S3 / R2 Buckets** (`S3_BUCKET_QUARANTINE` + `S3_BUCKET_APPROVED`) with public access **blocked** (`BlockPublicAcls` / `BlockPublicPolicy`), IAM least-privilege keys, and lifecycle cleanup for expired quarantine rejects
 - [ ] Provision **ClamAV Daemon** (`clamav/clamav:stable` or equivalent managed AV service) with live signature auto-updates (`freshclam`)
-- [ ] Provision **Containerized Image Transcoder** (for production thumbnail resizing alongside built-in binary EXIF stripping)
+- [ ] Built-in WASM/JS image sanitizer verified in `runner` (`@jsquash/png` WASM, `jpeg-js`, `@jsquash/webp` WASM `CARD <= 1200px` & `THUMBNAIL <= 400px` resize + EXIF/XMP strip)
 - [ ] Provision **Institutional SMTP / SES Credentials** verified for SPF, DKIM, and DMARC
 - [ ] Provision **DIU OIDC / SSO Client Registration** & obtain institutional IT authorization for `@diu.edu.bd` / `@s.diu.edu.bd` trust
 
@@ -31,7 +32,7 @@ This checklist governs transition from the verified local Docker staging build t
 
 - [ ] Inject independent >= 32-byte `SESSION_SECRET` & `CSRF_SECRET` from Secret Manager
 - [ ] Confirm `ALLOW_DEV_MFA_STUB` is **unset / `false`** (non-loopback production fails closed automatically)
-- [ ] Enroll hardware/TOTP MFA secrets (`totp:<base32>`) for every Admin account in `auth_adapter_local_credential` (or SSO MFA enforcement)
+- [ ] Enroll hardware/TOTP MFA secrets (`totp_enc:v1:...` AES-256-GCM via `/dashboard/profile` or encrypted credential setup) for every Admin account and confirm `ALLOW_DEV_MFA_STUB` is disabled
 - [ ] Set `APP_URL=https://...` so `__Host-diu-session` + `Secure` cookies and TLS-only origins enforce cleanly
 - [ ] Obtain legal/product ratification on isolated provisional elements (`GAP-02` `provisional_shop_ownership_transfer`, `GAP-20` lifecycle states, `SHOP_DELETION_RECOVERY_DAYS`)
 - [ ] Run `npm run verify:prod-env` on the deployment environment and confirm exit code `0`

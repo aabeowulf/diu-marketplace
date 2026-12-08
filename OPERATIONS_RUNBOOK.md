@@ -25,7 +25,7 @@ Poll `GET /api/v1/health` (`Cache-Control: no-store`):
   - `emailAdapterMode`: `"smtp"`
   - `mediaScannerMode`: `"clamav"`
 - **Alert Conditions:**
-  - `deadLetterJobs > 0`: Inspect via `GET /api/v1/admin/jobs`; replay after fixing downstream dependency via `POST /api/v1/admin/jobs/{jobId}/replay`. *(Note: every 3rd failed attempt in [worker.ts](./src/domain/outbox/worker.ts#L150) transitions the job & `OutboxEvent` to `DEAD_LETTERED`.)*
+  - `deadLetterJobs > 0`: Inspect via `GET /api/v1/admin/jobs`; replay after fixing downstream dependency via `POST /api/v1/admin/jobs/{jobId}/replay`. *(Note: permanent errors transition immediately to `DEAD_LETTERED`, while transient failures retry with configurable exponential backoff + jitter [`OUTBOX_RETRY_BASE_MS`, `OUTBOX_RETRY_MAX_MS`, `OUTBOX_JITTER_RATIO`] via `JobExecution.scheduledAt` up to `OUTBOX_MAX_ATTEMPTS` [default `3`]; stale `RUNNING` locks recover automatically after `OUTBOX_STALE_LOCK_MS`.)*
   - `outboxPending` climbing continuously (> 200 across consecutive worker intervals): Inspect worker schedule and SMTP relay latency.
   - Sustained `503` on `/api/v1/auth/login` (with MFA) or `/api/v1/auth/oidc/callback`: Check Redis connectivity/auth (`REDIS_URL`). TOTP and OIDC replay protection intentionally **fail closed (`503`)** on Redis errors.
   - Sustained `503 MEDIA_SCANNER_UNAVAILABLE` on `/api/v1/media/{mediaId}/complete`: Check `clamav` health (`clamdcheck.sh`), memory (`>= 2 GB`), and `freshclam` database state.

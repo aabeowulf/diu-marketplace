@@ -1,6 +1,19 @@
 # DIU Marketplace — Technical Findings & Engineering Verification Report
 
-**Baseline Verified Commit:** `4c01182` (`staging/live-acceptance`) | **CI Run:** `#48098932170`
+**Baseline Verified Commit:** `6f165e1` (code baseline `4c01182`, branch `staging/live-acceptance`) | **Verified CI Run:** `#48100319640` (preceded by `#48098932170`)
+
+---
+
+## 0. Historical Finding ID & Claim Conflict Reconciliation
+
+To eliminate ambiguity across prior audit drafts (`2026-12-02` design closure, `89019e0`, `2f6d220`, and `6f165e1`):
+
+| Identifier Family | Scope & Origin | Status on `staging/live-acceptance @ 6f165e1` | Resolution Notes |
+| :--- | :--- | :--- | :--- |
+| **`GAP-01` – `GAP-21`** | Planning/Architecture Closure (`DIU_Marketplace_Planning_Closure_Update_v1.2.md`, `2026-12-02`) | **IMPLEMENTED IN CODE** (`GAP-02`/`GAP-06`/`GAP-20` policy terms **PENDING LEGAL RATIFICATION**) | DTO isolation (`GAP-01`), provisional transfer (`GAP-02`), invite expiry & anti-doxxing (`GAP-06`), `SUSPENDED` lifecycle mapping (`GAP-20`), and WF-14–WF-17 ops/DR docs (`GAP-21`) exist cleanly in code/runbooks. |
+| **`DATA-002` – `DATA-028`** | D-16 PostgreSQL Data Invariants | **VERIFIED** | Enforced via [0002](file:///F:/Projects/DIU%20Marketplace/prisma/migrations/0002_d16_constraints_and_partial_indexes/migration.sql) & [0003](file:///F:/Projects/DIU%20Marketplace/prisma/migrations/0003_policy_scope_uniqueness_and_nan_guards/migration.sql); explicit constraint/index names verified on `postgres:16.16` (`F-10`). |
+| **`F-01` – `F-11`** | Independent Code & Security Audit (`staging/live-acceptance @ 2f6d220`) | **FIXED AND VERIFIED** (`F-06` **ALREADY FIXED — REVERIFIED**) | Reconciles earlier premature report claim (`FINAL_PROJECT_COMPLETION_REPORT.md @ 2f6d220`) that zero defects remained open; every `F-01`–`F-11` issue is now patched, regression-tested, and verified on CI `G1/G2`, `G3`, `G4`. |
+| **`F-12`** | CI Integrity Audit Discovery (`Run #48094111222`) | **FIXED AND VERIFIED** | Discovered G4 `\| tee` masking `1` subtest failure without `pipefail`; fixed via `set -o pipefail` in [ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml) + `REDIS_URL` test isolation, confirmed `19/19` + `5/5` (`fail: 0`) in Runs `#48098932170` & `#48100319640`. |
 
 ---
 
@@ -20,7 +33,8 @@
   - Removed `node:zlib`, `decodePngToRgba`, `encodeCleanPngRgba`, `paethPredictor`, `crc32`, and `pngChunk`.
   - Enforced `IHDR`-first header validation + `MAX_IMAGE_INPUT_BYTES` (`10 MB`), `4096px` / `16 MP` dimension caps before and after decoding, and `IMAGE_PROCESSING_TIMEOUT_MS` (`10,000 ms`) via `withProcessingTimeout()`.
 - **Verification:**
-  - Deterministic malformed corpus (empty, truncated, huge chunk length, non-IHDR-first, `5000px` IHDR bomb, corrupt JPEG, truncated WebP) + seeded PRNG fuzz campaign (`seed=0x5f3759df`, `250` mutations across PNG/JPEG/WebP): **250/250 handled cleanly (`57` valid / `193` rejected cleanly / `0` crashes)** in `3194ms` locally (`200.58 MB` RSS delta), `2076ms` in CI `G1/G2`, and `822ms` in CI `G4`.
+  - Independent codec verification (`tsx -e`, Phase 1 closure check): `1600x800` -> `CARD` `[1200, 600]` & `THUMBNAIL` `[400, 200]` verified independently for all three formats: PNG (`@jsquash/png`), JPEG (`jpeg-js`), and WebP (`@jsquash/webp`).
+  - Deterministic malformed corpus (empty, truncated, huge chunk length, non-IHDR-first, `5000px` IHDR bomb, corrupt JPEG, truncated WebP) + seeded PRNG fuzz campaign (`seed=0x5f3759df`, `250` mutations across PNG/JPEG/WebP): **250/250 handled cleanly (`57` valid / `193` rejected cleanly / `0` crashes)** in `3194ms` locally (`200.58 MB` RSS delta), `2000ms` (`210.25 MB` RSS delta) in CI `G1/G2` Run `#48100319640`, and `1387ms` (`169.43 MB` RSS delta) in CI `G4` Run `#48100319640`.
 
 ### F-03 — Pre-Validation Full-Body Buffering on Quarantine Upload (`MEDIUM-HIGH` — `FIXED AND VERIFIED`)
 - **Root Cause:** [quarantine-upload/[mediaId]/route.ts](file:///F:/Projects/DIU%20Marketplace/src/app/api/v1/media/quarantine-upload/%5BmediaId%5D/route.ts) executed `await req.arrayBuffer()` unconditionally before checking payload byte length.
