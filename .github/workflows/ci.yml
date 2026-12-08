@@ -2,7 +2,7 @@ name: DIU Marketplace CI (WF-14 Gates)
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, "staging/**"]
   pull_request:
     branches: [main, develop]
   workflow_dispatch:
