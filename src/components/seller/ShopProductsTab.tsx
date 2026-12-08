@@ -212,7 +212,7 @@ export function ShopProductsTab({
 
       <Card>
         <CardHeader>
-          <h2 className="text-base font-bold text-ink">Create Product Draft (WF-03 & WF-04)</h2>
+          <h2 className="font-display text-base font-bold text-ink">Create Product Draft</h2>
         </CardHeader>
         <CardBody>
           <form onSubmit={createProduct} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -268,7 +268,7 @@ export function ShopProductsTab({
         <CardHeader><h2 className="text-base font-bold text-ink">Shop Catalogue ({products.length})</h2></CardHeader>
         <CardBody className="space-y-3">
           {products.map((p) => (
-            <div key={p.id} className="rounded-xl border border-border bg-canvas p-4">
+            <div key={p.id} className="rounded-[8px] border border-border bg-canvas p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   {p.media[0] ? (

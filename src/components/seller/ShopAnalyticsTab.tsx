@@ -27,36 +27,36 @@ export function ShopAnalyticsTab({ data }: { data: ShopAnalyticsData | null }) {
 
   return (
     <div className="space-y-6">
-      <BannerNotice tone="info" title="Privacy-Conscious Aggregate Analytics (WF-10 / DATA-025)">
-        Metrics show daily aggregate counts only. Visitor identities, IPs, and browsing histories are never collected or shown. A contact click represents button activation, not a completed sale.
+      <BannerNotice tone="info" title="Privacy-Minimized Aggregate Analytics">
+        Metrics show daily aggregate counts only. Visitor identities, IPs, and browsing histories are never collected or shown. A contact click represents button activation, not a completed transaction.
       </BannerNotice>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Card>
           <CardBody className="flex items-center justify-between p-5">
             <div>
-              <p className="text-xs font-medium text-ink-faint">Shop Storefront Views</p>
-              <p className="mt-1 text-2xl font-bold text-ink">{data.totals.shopViews}</p>
+              <p className="font-mono text-xs uppercase tracking-wide text-ink-faint">Shop Storefront Views</p>
+              <p className="tabular-price mt-1 text-2xl font-bold text-ink">{data.totals.shopViews}</p>
             </div>
-            <Store className="h-6 w-6 text-brand-600" />
+            <Store className="h-6 w-6 text-brand-700" />
           </CardBody>
         </Card>
         <Card>
           <CardBody className="flex items-center justify-between p-5">
             <div>
-              <p className="text-xs font-medium text-ink-faint">Product Views</p>
-              <p className="mt-1 text-2xl font-bold text-ink">{data.totals.productViews}</p>
+              <p className="font-mono text-xs uppercase tracking-wide text-ink-faint">Product Views</p>
+              <p className="tabular-price mt-1 text-2xl font-bold text-ink">{data.totals.productViews}</p>
             </div>
-            <Eye className="h-6 w-6 text-sky-600" />
+            <Eye className="h-6 w-6 text-sky-700" />
           </CardBody>
         </Card>
         <Card>
           <CardBody className="flex items-center justify-between p-5">
             <div>
-              <p className="text-xs font-medium text-ink-faint">Contact Activations</p>
-              <p className="mt-1 text-2xl font-bold text-ink">{data.totals.contactClicks}</p>
+              <p className="font-mono text-xs uppercase tracking-wide text-ink-faint">Contact Activations</p>
+              <p className="tabular-price mt-1 text-2xl font-bold text-ink">{data.totals.contactClicks}</p>
             </div>
-            <MousePointerClick className="h-6 w-6 text-emerald-600" />
+            <MousePointerClick className="h-6 w-6 text-emerald-700" />
           </CardBody>
         </Card>
       </div>

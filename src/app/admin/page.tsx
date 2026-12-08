@@ -218,17 +218,28 @@ export default function AdminDashboardPage() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-ink">Platform Administration Console</h1>
-          <p className="text-sm text-ink-muted">
-            Separate from shop roles; enforces server-side capabilities, MFA, step-up checks, and append-only audit logs.
-          </p>
+      <div className="aurora-espresso mb-6 overflow-hidden rounded-[18px] border border-roast p-6 text-[#F6F1EA] shadow-[0_16px_36px_-16px_rgba(26,18,14,0.4)]">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="font-display text-2xl font-bold tracking-tight text-[#F6F1EA] sm:text-3xl">
+              Platform Administration Console
+            </h1>
+            <p className="mt-1 text-sm text-sand/85">
+              Enforces server-side RBAC capabilities, MFA checks, step-up verification, and append-only audit trails.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-[6px] border border-sand/30 bg-roast/65 px-2.5 py-1 font-mono text-xs font-semibold text-sand uppercase">
+              MFA &amp; Audit-Protected
+            </span>
+            <Badge className="border-leather/60 bg-leather font-semibold text-espresso">
+              4 Capability Families
+            </Badge>
+          </div>
         </div>
-        <Badge tone="brand">4 Capability Families</Badge>
       </div>
 
-      <div className="mb-6 flex flex-wrap gap-2 rounded-xl border border-border bg-white p-2">
+      <div className="glass-sand mb-6 flex flex-wrap gap-1.5 rounded-[16px] p-2">
         {navTabs.map((t) => {
           const Icon = t.icon;
           return (
@@ -236,8 +247,10 @@ export default function AdminDashboardPage() {
               key={t.key}
               type="button"
               onClick={() => setTab(t.key)}
-              className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                tab === t.key ? 'bg-slate-900 text-white' : 'text-ink-muted hover:bg-subtle hover:text-ink'
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-[10px] px-3 py-2 text-xs font-semibold transition-colors ${
+                tab === t.key
+                  ? 'border border-roast bg-espresso text-[#F6F1EA]'
+                  : 'text-ink-muted hover:bg-subtle hover:text-ink'
               }`}
             >
               <Icon className="h-4 w-4" />
@@ -258,20 +271,20 @@ export default function AdminDashboardPage() {
           {tab === 'overview' && stats && (
             <>
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">
-                <Card><CardBody className="p-4"><p className="text-xs text-ink-faint">Active Accounts</p><p className="text-2xl font-bold">{stats.counts.activeAccounts}</p></CardBody></Card>
-                <Card><CardBody className="p-4"><p className="text-xs text-ink-faint">Eligible Students</p><p className="text-2xl font-bold text-emerald-700">{stats.counts.eligibleStudents}</p></CardBody></Card>
-                <Card><CardBody className="p-4"><p className="text-xs text-ink-faint">Published Shops</p><p className="text-2xl font-bold">{stats.counts.publishedShops}</p></CardBody></Card>
-                <Card><CardBody className="p-4"><p className="text-xs text-ink-faint">Published Products</p><p className="text-2xl font-bold">{stats.counts.publishedProducts}</p></CardBody></Card>
-                <Card><CardBody className="p-4"><p className="text-xs text-ink-faint">Pending Eligibility</p><p className="text-2xl font-bold text-amber-700">{stats.counts.pendingEligibilityCases}</p></CardBody></Card>
-                <Card><CardBody className="p-4"><p className="text-xs text-ink-faint">Open Moderation</p><p className="text-2xl font-bold text-red-700">{stats.counts.openModerationCases}</p></CardBody></Card>
+                <Card><CardBody className="p-4"><p className="font-mono text-xs text-ink-faint">Active Accounts</p><p className="tabular-price mt-1 text-2xl font-bold">{stats.counts.activeAccounts}</p></CardBody></Card>
+                <Card><CardBody className="p-4"><p className="font-mono text-xs text-ink-faint">Eligible Students</p><p className="tabular-price mt-1 text-2xl font-bold text-emerald-700">{stats.counts.eligibleStudents}</p></CardBody></Card>
+                <Card><CardBody className="p-4"><p className="font-mono text-xs text-ink-faint">Published Shops</p><p className="tabular-price mt-1 text-2xl font-bold">{stats.counts.publishedShops}</p></CardBody></Card>
+                <Card><CardBody className="p-4"><p className="font-mono text-xs text-ink-faint">Published Products</p><p className="tabular-price mt-1 text-2xl font-bold">{stats.counts.publishedProducts}</p></CardBody></Card>
+                <Card><CardBody className="p-4"><p className="font-mono text-xs text-ink-faint">Pending Eligibility</p><p className="tabular-price mt-1 text-2xl font-bold text-amber-700">{stats.counts.pendingEligibilityCases}</p></CardBody></Card>
+                <Card><CardBody className="p-4"><p className="font-mono text-xs text-ink-faint">Open Moderation</p><p className="tabular-price mt-1 text-2xl font-bold text-red-700">{stats.counts.openModerationCases}</p></CardBody></Card>
               </div>
 
               {rolesInfo && (
                 <Card>
                   <CardHeader>
-                    <h2 className="flex items-center gap-2 text-base font-bold text-ink">
-                      <Users className="h-4 w-4 text-brand-600" />
-                      Admin RBAC Capability Families (T38–T41)
+                    <h2 className="flex items-center gap-2 font-display text-base font-bold text-ink">
+                      <Users className="h-4 w-4 text-brand-700" />
+                      Admin RBAC Capability Families
                     </h2>
                   </CardHeader>
                   <CardBody className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -373,7 +386,7 @@ export default function AdminDashboardPage() {
 
           {tab === 'policies' && (
             <Card>
-              <CardHeader><h2 className="text-base font-bold text-ink">Versioned Platform Policies (T42)</h2></CardHeader>
+              <CardHeader><h2 className="font-display text-base font-bold text-ink">Versioned Platform Policies</h2></CardHeader>
               <CardBody className="space-y-2">
                 {policies.map((p) => (
                   <div key={p.id} className="flex flex-wrap items-center justify-between rounded-lg border border-border bg-canvas px-4 py-2.5 text-sm">
@@ -390,7 +403,7 @@ export default function AdminDashboardPage() {
 
           {tab === 'audit' && (
             <Card>
-              <CardHeader><h2 className="text-base font-bold text-ink">Append-Only Audit Trail (T43)</h2></CardHeader>
+              <CardHeader><h2 className="font-display text-base font-bold text-ink">Append-Only Audit Trail</h2></CardHeader>
               <CardBody>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -422,7 +435,7 @@ export default function AdminDashboardPage() {
 
           {tab === 'jobs' && (
             <Card>
-              <CardHeader><h2 className="text-base font-bold text-ink">Operational Jobs & Dead-Letter Queue (T45–T46)</h2></CardHeader>
+              <CardHeader><h2 className="font-display text-base font-bold text-ink">Operational Jobs &amp; Dead-Letter Queue</h2></CardHeader>
               <CardBody className="space-y-2">
                 {jobs.length === 0 ? (
                   <p className="text-sm text-ink-muted">No background job executions recorded yet.</p>

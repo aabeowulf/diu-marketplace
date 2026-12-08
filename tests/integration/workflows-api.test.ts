@@ -10,6 +10,12 @@ import { aggregatePendingAnalytics, processPendingOutboxBatch } from '../../src/
 
 import { POST as registerPost } from '../../src/app/api/v1/auth/register/route';
 import { POST as loginPost } from '../../src/app/api/v1/auth/login/route';
+import { GET as oidcLoginGet } from '../../src/app/api/v1/auth/oidc/login/route';
+import { GET as oidcCallbackGet } from '../../src/app/api/v1/auth/oidc/callback/route';
+import { GET as mfaStatusGet } from '../../src/app/api/v1/me/mfa/totp/route';
+import { POST as mfaEnrollPost } from '../../src/app/api/v1/me/mfa/totp/enroll/route';
+import { POST as mfaConfirmPost } from '../../src/app/api/v1/me/mfa/totp/confirm/route';
+import { POST as adminMfaResetPost } from '../../src/app/api/v1/admin/accounts/[accountId]/mfa/reset/route';
 import { GET as sessionGet } from '../../src/app/api/v1/auth/session/route';
 import { POST as resetReqPost } from '../../src/app/api/v1/auth/password-reset/request/route';
 import { POST as resetConfirmPost } from '../../src/app/api/v1/auth/password-reset/confirm/route';
@@ -1157,5 +1163,381 @@ describe('End-to-End API & Database Workflows (PostgreSQL / PGlite)', () => {
     );
     // Test processPendingOutboxBatch handles concurrent calls cleanly
     await Promise.all([processPendingOutboxBatch(25), processPendingOutboxBatch(25)]);
+  });
+
+  it('supports encrypted TOTP enrollment, concurrent replay blocking, single-use recovery, admin MFA reset, and fail-closed OIDC routes', async () => {
+    const db = getDb();
+    const stuEmail = `mfa.enroll.${runId}@diu.edu.bd`;
+    const stuPass = 'EnrollStrong#2026';
+    const reg = await registerPost(
+      makeJsonReq('/api/v1/auth/register', {
+        method: 'POST',
+        body: { displayName: 'Enroll Student', email: stuEmail, password: stuPass },
+      })
+    );
+    assert.equal(reg.status, 201);
+    const stuAccountId = (await reg.json()).data.account.id as string;
+
+    const loginRes = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: stuEmail, password: stuPass, clientType: 'NATIVE' },
+      })
+    );
+    assert.equal(loginRes.status, 200);
+    const stuBearer = (await loginRes.json()).data.bearerToken as string;
+
+    // 1. Wrong password cannot start TOTP enrollment
+    const badEnroll = await mfaEnrollPost(
+      makeJsonReq('/api/v1/me/mfa/totp/enroll', {
+        method: 'POST',
+        bearer: stuBearer,
+        body: { currentPassword: 'WrongPassword' },
+      })
+    );
+    assert.equal(badEnroll.status, 403);
+
+    // 2. Start & confirm TOTP enrollment
+    const enrollRes = await mfaEnrollPost(
+      makeJsonReq('/api/v1/me/mfa/totp/enroll', {
+        method: 'POST',
+        bearer: stuBearer,
+        body: { currentPassword: stuPass },
+      })
+    );
+    assert.equal(enrollRes.status, 200);
+    const { enrollmentToken, secretBase32 } = (await enrollRes.json()).data as {
+      enrollmentToken: string;
+      secretBase32: string;
+    };
+
+    const decodeB32 = (s: string) => {
+      const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      let bits = 0;
+      let val = 0;
+      const bytes: number[] = [];
+      for (const ch of s.replace(/=+$/g, '').toUpperCase()) {
+        const idx = a.indexOf(ch);
+        if (idx === -1) continue;
+        val = (val << 5) | idx;
+        bits += 5;
+        if (bits >= 8) {
+          bytes.push((val >>> (bits - 8)) & 0xff);
+          bits -= 8;
+        }
+      }
+      return Buffer.from(bytes);
+    };
+    const totpForOffset = (offsetSteps: number) => {
+      const step = Math.floor(Date.now() / 1000 / 30) + offsetSteps;
+      const buf = Buffer.alloc(8);
+      buf.writeBigUInt64BE(BigInt(step));
+      const h = crypto.createHmac('sha1', decodeB32(secretBase32)).update(buf).digest();
+      const o = h[h.length - 1]! & 0x0f;
+      return (
+        (((h[o]! & 0x7f) << 24) | ((h[o + 1]! & 0xff) << 16) | ((h[o + 2]! & 0xff) << 8) | (h[o + 3]! & 0xff)) %
+        1_000_000
+      )
+        .toString()
+        .padStart(6, '0');
+    };
+
+    const confirmCode = totpForOffset(-1);
+    const confirmRes = await mfaConfirmPost(
+      makeJsonReq('/api/v1/me/mfa/totp/confirm', {
+        method: 'POST',
+        bearer: stuBearer,
+        body: { enrollmentToken, totpCode: confirmCode },
+      })
+    );
+    assert.equal(confirmRes.status, 200);
+    const recoveryCodes = ((await confirmRes.json()).data.recoveryCodes ?? []) as string[];
+    assert.equal(recoveryCodes.length, 8);
+
+    // Raw DB must store AES-256-GCM ciphertext, NOT raw base32 secret
+    const credRow = await db.accountLocalCredential.findUniqueOrThrow({ where: { accountId: stuAccountId } });
+    assert.equal(credRow.mfaEnabled, true);
+    assert.ok(credRow.mfaTotpSecretRef?.startsWith('totp_enc:v1:'));
+    assert.equal(credRow.mfaTotpSecretRef?.includes(secretBase32), false);
+
+    // 3. Concurrent TOTP login with current step allows strictly 1 success & blocks replay
+    const loginStepCode = totpForOffset(0);
+    const [r1, r2] = await Promise.all([
+      loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: stuEmail, password: stuPass, clientType: 'NATIVE', totpCode: loginStepCode },
+        })
+      ),
+      loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: stuEmail, password: stuPass, clientType: 'NATIVE', totpCode: loginStepCode },
+        })
+      ),
+    ]);
+    assert.deepEqual([r1.status, r2.status].sort(), [200, 403]);
+
+    // 4. Recovery code works strictly once — including concurrent Promise.all race on identical code
+    const [recWin, ...recLosses] = await Promise.all([
+      loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: stuEmail, password: stuPass, clientType: 'NATIVE', recoveryCode: recoveryCodes[0] },
+        })
+      ),
+      loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: stuEmail, password: stuPass, clientType: 'NATIVE', recoveryCode: recoveryCodes[0] },
+        })
+      ),
+      loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: stuEmail, password: stuPass, clientType: 'NATIVE', recoveryCode: recoveryCodes[0] },
+        })
+      ),
+      loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: stuEmail, password: stuPass, clientType: 'NATIVE', recoveryCode: recoveryCodes[0] },
+        })
+      ),
+    ]);
+    const recStatuses = [recWin.status, ...recLosses.map((r) => r.status)].sort();
+    assert.deepEqual(recStatuses, [200, 403, 403, 403]);
+    const recRes2 = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: stuEmail, password: stuPass, clientType: 'NATIVE', recoveryCode: recoveryCodes[0] },
+      })
+    );
+    assert.equal(recRes2.status, 403);
+
+    // 4b. Redis-backed TOTP replay protection MUST fail closed (503) if Redis is unreachable (never bypass)
+    const prevRateBackend = process.env.RATE_LIMIT_BACKEND;
+    const prevRedisUrl = process.env.REDIS_URL;
+    try {
+      process.env.RATE_LIMIT_BACKEND = 'redis';
+      process.env.REDIS_URL = 'redis://127.0.0.1:1';
+      const redisDownRes = await loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: {
+            email: stuEmail,
+            password: stuPass,
+            clientType: 'NATIVE',
+            totpCode: totpForOffset(1),
+          },
+        })
+      );
+      assert.equal(redisDownRes.status, 503);
+      assert.equal((await redisDownRes.json()).error.code, 'INTERNAL_ERROR');
+    } finally {
+      if (prevRateBackend === undefined) delete process.env.RATE_LIMIT_BACKEND;
+      else process.env.RATE_LIMIT_BACKEND = prevRateBackend;
+      if (prevRedisUrl === undefined) delete process.env.REDIS_URL;
+      else process.env.REDIS_URL = prevRedisUrl;
+    }
+
+    const statusRes = await mfaStatusGet(makeJsonReq('/api/v1/me/mfa/totp', { bearer: stuBearer }));
+    assert.equal(statusRes.status, 200);
+    assert.equal((await statusRes.json()).data.activeRecoveryCodesCount, 7);
+
+    // 5. Admin MFA reset requires admin capability + step-up
+    const devPassword = process.env.SEED_DEV_PASSWORD ?? 'DiuMarket@2026!';
+    const adminLogin = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: 'admin.demo@diu.edu.bd', password: devPassword, clientType: 'NATIVE', totpCode: '123456' },
+      })
+    );
+    const adminBearer = (await adminLogin.json()).data.bearerToken as string;
+    const resetRes = await adminMfaResetPost(
+      makeJsonReq(`/api/v1/admin/accounts/${stuAccountId}/mfa/reset`, {
+        method: 'POST',
+        bearer: adminBearer,
+        body: { reason: 'Lost hardware device verified at student desk' },
+      }),
+      { params: Promise.resolve({ accountId: stuAccountId }) }
+    );
+    assert.equal(resetRes.status, 200);
+    const postResetCred = await db.accountLocalCredential.findUniqueOrThrow({ where: { accountId: stuAccountId } });
+    assert.equal(postResetCred.mfaEnabled, false);
+    assert.equal(postResetCred.mfaTotpSecretRef, null);
+
+    // 6. OIDC endpoints fail closed when DIU_OIDC_ENABLED is false & guard callback errors without leaking tokens
+    const oidcDisabled = await oidcLoginGet(makeJsonReq('/api/v1/auth/oidc/login'));
+    assert.equal(oidcDisabled.status, 503);
+    const cbDisabledJson = await oidcCallbackGet(
+      makeJsonReq('/api/v1/auth/oidc/callback?error=access_denied&code=secret-leaked-code', { method: 'GET' })
+    );
+    assert.equal(cbDisabledJson.status, 503);
+    const cbDisabledJsonText = await cbDisabledJson.text();
+    assert.equal(cbDisabledJsonText.includes('secret-leaked-code'), false);
+
+    const cbDisabledBrowser = await oidcCallbackGet(
+      new NextRequest(new URL('http://localhost:3000/api/v1/auth/oidc/callback?error=access_denied&code=secret-leaked-code'))
+    );
+    assert.equal(cbDisabledBrowser.status, 302);
+    assert.match(cbDisabledBrowser.headers.get('location') ?? '', /\/auth\/login\?error=oidc_failed/);
+    assert.equal((cbDisabledBrowser.headers.get('location') ?? '').includes('secret-leaked-code'), false);
+
+    // 7. OIDC account creation with @diu.edu.bd email claim opens SUBMITTED case and NEVER auto-grants ELIGIBLE
+    const { authenticateViaOidcIdentity } = await import('../../src/lib/auth/session');
+    const oidcRes = await authenticateViaOidcIdentity({
+      providerSubject: `sub-${runId}`,
+      email: `oidc.new.${runId}@diu.edu.bd`,
+      emailVerified: true,
+      displayName: 'OIDC New Student',
+    });
+    const oidcElig = await db.eligibilityCase.findFirstOrThrow({
+      where: { accountId: oidcRes.accountId, isCurrent: true },
+    });
+    assert.equal(oidcElig.caseStatus, 'SUBMITTED');
+    assert.equal(oidcElig.verificationRoute, 'AUTHORIZED_INTEGRATION');
+
+    // Unverified local email prevents OIDC email linking (409 anti-hijack guard)
+    const unvEmail = `oidc.unv.${runId}@diu.edu.bd`;
+    await registerPost(
+      makeJsonReq('/api/v1/auth/register', {
+        method: 'POST',
+        body: { displayName: 'Unverified Local', email: unvEmail, password: 'StrongPassword#2026' },
+      })
+    );
+    await assert.rejects(
+      () =>
+        authenticateViaOidcIdentity({
+          providerSubject: `sub-hijack-${runId}`,
+          email: unvEmail,
+          emailVerified: true,
+          displayName: 'Attacker Link',
+        }),
+      /must be verified/
+    );
+
+    // 8. End-to-end OIDC callback one-time cookie/state consumption & replay rejection
+    const oidcKp = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const oidcJwk = { ...oidcKp.publicKey.export({ format: 'jwk' }), kid: 'e2e-k1', use: 'sig', alg: 'RS256' };
+    const origFetch = globalThis.fetch;
+    const prevOidc = {
+      enabled: process.env.DIU_OIDC_ENABLED,
+      issuer: process.env.DIU_OIDC_ISSUER,
+      clientId: process.env.DIU_OIDC_CLIENT_ID,
+      secret: process.env.DIU_OIDC_CLIENT_SECRET,
+      redirect: process.env.DIU_OIDC_REDIRECT_URI,
+    };
+    const { clearOidcJwksCache, clearConsumedOidcTxMemoryForTests } = await import('../../src/lib/integrations/oidc');
+    clearOidcJwksCache();
+    clearConsumedOidcTxMemoryForTests();
+    let tokenExchangeCalls = 0;
+
+    try {
+      process.env.DIU_OIDC_ENABLED = 'true';
+      process.env.DIU_OIDC_ISSUER = 'https://sso.diu.edu.bd';
+      process.env.DIU_OIDC_CLIENT_ID = 'diu-e2e-client';
+      process.env.DIU_OIDC_CLIENT_SECRET = 'diu-super-secret-value';
+      process.env.DIU_OIDC_REDIRECT_URI = 'http://localhost:3000/api/v1/auth/oidc/callback';
+
+      let capturedNonce = '';
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === 'https://sso.diu.edu.bd/.well-known/openid-configuration') {
+          return new Response(
+            JSON.stringify({
+              issuer: 'https://sso.diu.edu.bd',
+              authorization_endpoint: 'https://sso.diu.edu.bd/authorize',
+              token_endpoint: 'https://sso.diu.edu.bd/token',
+              jwks_uri: 'https://sso.diu.edu.bd/jwks',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url === 'https://sso.diu.edu.bd/jwks') {
+          return new Response(JSON.stringify({ keys: [oidcJwk] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url === 'https://sso.diu.edu.bd/token') {
+          tokenExchangeCalls += 1;
+          const bodyStr = String(init?.body ?? '');
+          const params = new URLSearchParams(bodyStr);
+          if (params.get('code') === 'replay-rejected-code') {
+            return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+          }
+          const nowS = Math.floor(Date.now() / 1000);
+          const hdrB64 = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'e2e-k1', typ: 'JWT' })).toString('base64url');
+          const payB64 = Buffer.from(
+            JSON.stringify({
+              iss: 'https://sso.diu.edu.bd',
+              sub: `oidc-e2e-sub-${runId}`,
+              aud: 'diu-e2e-client',
+              nonce: capturedNonce,
+              email: `oidc.cb.${runId}@diu.edu.bd`,
+              email_verified: true,
+              name: 'OIDC Callback Student',
+              exp: nowS + 300,
+              iat: nowS,
+            })
+          ).toString('base64url');
+          const sigB64 = crypto.sign('RSA-SHA256', Buffer.from(`${hdrB64}.${payB64}`, 'utf8'), oidcKp.privateKey).toString('base64url');
+          return new Response(
+            JSON.stringify({
+              access_token: 'opaque-access-token',
+              token_type: 'Bearer',
+              id_token: `${hdrB64}.${payB64}.${sigB64}`,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        throw new Error(`Unexpected OIDC fetch: ${url}`);
+      }) as typeof fetch;
+
+      const loginInitRes = await oidcLoginGet(makeJsonReq('/api/v1/auth/oidc/login?mode=json'));
+      assert.equal(loginInitRes.status, 200);
+      const txCookie = loginInitRes.headers
+        .getSetCookie()
+        .map((c) => c.split(';')[0])
+        .find((c) => c?.startsWith('diu_oidc_tx='));
+      assert.ok(txCookie);
+      const authUrl = new URL((await loginInitRes.json()).data.authorizationUrl as string);
+      const st = authUrl.searchParams.get('state')!;
+      capturedNonce = authUrl.searchParams.get('nonce')!;
+      assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
+
+      const cbReq1 = new NextRequest(
+        new URL(`http://localhost:3000/api/v1/auth/oidc/callback?code=auth-code-1&state=${encodeURIComponent(st)}`),
+        { headers: { Accept: 'application/json', Cookie: txCookie! } }
+      );
+      const cbRes1 = await oidcCallbackGet(cbReq1);
+      assert.equal(cbRes1.status, 200);
+      assert.equal((await cbRes1.json()).data.authenticated, true);
+      assert.equal(tokenExchangeCalls, 1);
+
+      // Replaying the exact same sealed diu_oidc_tx cookie + state + code fails closed WITHOUT calling /token again
+      const cbReqReplay = new NextRequest(
+        new URL(`http://localhost:3000/api/v1/auth/oidc/callback?code=auth-code-1&state=${encodeURIComponent(st)}`),
+        { headers: { Accept: 'application/json', Cookie: txCookie! } }
+      );
+      const cbReplayRes = await oidcCallbackGet(cbReqReplay);
+      assert.equal(cbReplayRes.status, 401);
+      assert.equal(tokenExchangeCalls, 1);
+    } finally {
+      globalThis.fetch = origFetch;
+      clearOidcJwksCache();
+      clearConsumedOidcTxMemoryForTests();
+      if (prevOidc.enabled === undefined) delete process.env.DIU_OIDC_ENABLED;
+      else process.env.DIU_OIDC_ENABLED = prevOidc.enabled;
+      if (prevOidc.issuer === undefined) delete process.env.DIU_OIDC_ISSUER;
+      else process.env.DIU_OIDC_ISSUER = prevOidc.issuer;
+      if (prevOidc.clientId === undefined) delete process.env.DIU_OIDC_CLIENT_ID;
+      else process.env.DIU_OIDC_CLIENT_ID = prevOidc.clientId;
+      if (prevOidc.secret === undefined) delete process.env.DIU_OIDC_CLIENT_SECRET;
+      else process.env.DIU_OIDC_CLIENT_SECRET = prevOidc.secret;
+      if (prevOidc.redirect === undefined) delete process.env.DIU_OIDC_REDIRECT_URI;
+      else process.env.DIU_OIDC_REDIRECT_URI = prevOidc.redirect;
+    }
   });
 });

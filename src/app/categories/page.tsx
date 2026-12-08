@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { FolderTree, Tag } from 'lucide-react';
+import { FolderTree, Store, Tag } from 'lucide-react';
 import { ensurePgliteMigrated, getDb } from '@/lib/db';
 import { Badge, Card, CardBody, CardHeader } from '@/components/ui/card';
 
@@ -26,37 +26,60 @@ export default async function CategoriesPage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-10 px-4 py-8 sm:px-6 lg:px-8">
-      <div>
-        <h1 className="text-2xl font-bold text-ink">Categories & Controlled Tags</h1>
-        <p className="mt-1 text-sm text-ink-muted">
-          Shop categories and product categories follow separate controlled taxonomies (D-16 T19–T24).
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4 rounded-[18px] border border-sand bg-surface/65 p-6">
+        <div>
+          <h1 className="font-display text-3xl font-extrabold tracking-tight text-espresso sm:text-4xl">
+            Categories &amp;{' '}
+            <span className="font-editorial-serif font-semibold italic text-earthy">
+              Discovery Tags
+            </span>
+          </h1>
+          <p className="mt-1.5 text-base text-graphite">
+            Explore structured product categories, shop specialties, and campus discovery tags.
+          </p>
+        </div>
+        <span className="rounded-[8px] border border-sand bg-subtle px-3 py-1 font-mono text-xs font-semibold tracking-wider text-earthy uppercase">
+          Taxonomy // Archive Index
+        </span>
       </div>
 
       <section>
-        <h2 className="mb-4 flex items-center gap-2 text-lg font-bold text-ink">
-          <FolderTree className="h-5 w-5 text-brand-600" />
-          Product Categories & Typed Attributes
+        <h2 className="mb-4 flex items-center gap-2 font-display text-xl font-bold text-ink">
+          <FolderTree className="h-5 w-5 text-brand-700" />
+          Product Categories
         </h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {productCategories.map((c) => (
-            <Link key={c.id} href={`/discover?category=${encodeURIComponent(c.categoryKey)}`}>
-              <Card className="h-full transition-colors hover:border-brand-300">
-                <CardHeader className="flex items-center justify-between">
+          {productCategories.map((c, idx) => (
+            <Link
+              key={c.id}
+              href={`/discover?category=${encodeURIComponent(c.categoryKey)}`}
+              className="group block"
+            >
+              <Card className="h-full border border-border transition-colors group-hover:border-obsidian">
+                <CardHeader className="flex items-center justify-between bg-canvas">
                   <div>
-                    <h3 className="text-base font-bold text-ink">{c.nameEn}</h3>
-                    {c.nameBn && <p className="text-xs text-ink-faint">{c.nameBn}</p>}
+                    <span className="font-mono text-xs font-semibold text-ink-faint">
+                      CAT-{String(idx + 1).padStart(2, '0')}
+                    </span>
+                    <h3 className="text-base font-bold text-ink group-hover:text-brand-700">
+                      {c.nameEn}
+                    </h3>
+                    {c.nameBn && (
+                      <p className="text-xs text-ink-faint">{c.nameBn}</p>
+                    )}
                   </div>
-                  <Badge tone="brand">{c.categoryKey}</Badge>
+                  <Badge tone="brand">Browse</Badge>
                 </CardHeader>
                 <CardBody>
                   {c.attributeDefinitions.length === 0 ? (
-                    <p className="text-xs text-ink-faint">Standard listing attributes</p>
+                    <p className="text-xs text-ink-faint">
+                      General campus listing details
+                    </p>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {c.attributeDefinitions.map((a) => (
                         <Badge key={a.id} tone="neutral">
-                          {a.labelEn} ({a.valueType})
+                          {a.labelEn}
                         </Badge>
                       ))}
                     </div>
@@ -69,24 +92,34 @@ export default async function CategoriesPage() {
       </section>
 
       <section>
-        <h2 className="mb-4 text-lg font-bold text-ink">Shop Categories</h2>
+        <h2 className="mb-4 flex items-center gap-2 font-display text-xl font-bold text-ink">
+          <Store className="h-5 w-5 text-brand-700" />
+          Student Shop Specialties
+        </h2>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          {shopCategories.map((c) => (
+          {shopCategories.map((c, idx) => (
             <Link
               key={c.id}
               href={`/shops?category=${encodeURIComponent(c.categoryKey)}`}
-              className="rounded-xl border border-border bg-white p-4 text-center hover:border-brand-300"
+              className="group rounded-[8px] border border-border bg-surface p-4 transition-colors hover:border-obsidian hover:bg-brand-50/40"
             >
-              <p className="text-sm font-semibold text-ink">{c.nameEn}</p>
-              {c.nameBn && <p className="mt-0.5 text-xs text-ink-faint">{c.nameBn}</p>}
+              <span className="font-mono text-xs text-ink-faint">
+                {String(idx + 1).padStart(2, '0')}
+              </span>
+              <p className="mt-1 text-sm font-bold text-ink group-hover:text-brand-700">
+                {c.nameEn}
+              </p>
+              {c.nameBn && (
+                <p className="mt-0.5 text-xs text-ink-faint">{c.nameBn}</p>
+              )}
             </Link>
           ))}
         </div>
       </section>
 
       <section>
-        <h2 className="mb-4 flex items-center gap-2 text-lg font-bold text-ink">
-          <Tag className="h-5 w-5 text-brand-600" />
+        <h2 className="mb-4 flex items-center gap-2 font-display text-xl font-bold text-ink">
+          <Tag className="h-5 w-5 text-brand-700" />
           Public Product Tags
         </h2>
         <div className="flex flex-wrap gap-2">
@@ -94,11 +127,13 @@ export default async function CategoriesPage() {
             <Link
               key={t.id}
               href={`/discover?tag=${encodeURIComponent(t.tagKey)}`}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-1.5 text-sm font-medium text-ink hover:border-brand-300 hover:bg-brand-50"
+              className="inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-obsidian hover:bg-brand-50 hover:text-brand-700"
             >
-              <Tag className="h-3.5 w-3.5 text-brand-600" />
+              <Tag className="h-3 w-3 text-brand-600" />
               {t.nameEn}
-              {t.nameBn && <span className="text-xs text-ink-faint">({t.nameBn})</span>}
+              {t.nameBn && (
+                <span className="text-ink-faint">({t.nameBn})</span>
+              )}
             </Link>
           ))}
         </div>

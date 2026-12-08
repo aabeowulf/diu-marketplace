@@ -422,6 +422,7 @@ model Account {
   // Isolated / Provisional Relations
   localCredential       AccountLocalCredential?
   sessions                AuthSession[]
+  mfaRecoveryCodes        AuthMfaRecoveryCode[]
   initiatedTransfers      ShopOwnershipTransfer[]        @relation("TransferInitiator")
   targetedTransfers       ShopOwnershipTransfer[]        @relation("TransferTarget")
   clarificationMessages   EligibilityClarification[]
@@ -1589,4 +1590,17 @@ model EmailVerificationChallenge {
 
   @@index([accountEmailId, expiresAt])
   @@map("auth_adapter_email_challenge")
+}
+
+model AuthMfaRecoveryCode {
+  id         String    @id @default(uuid()) @db.Uuid
+  accountId  String    @map("account_id") @db.Uuid
+  codeHash   String    @map("code_hash") @db.Char(64)
+  consumedAt DateTime? @map("consumed_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([accountId, consumedAt])
+  @@map("auth_adapter_mfa_recovery_code")
 }

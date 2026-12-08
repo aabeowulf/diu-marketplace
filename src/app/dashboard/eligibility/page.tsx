@@ -84,7 +84,7 @@ export default function EligibilityPage() {
   return (
     <DashboardShell
       title="DIU Student Eligibility"
-      subtitle="WF-01: Verified email does not auto-grant eligibility. Reviewer-only notes remain restricted."
+      subtitle="Email confirmation verifies address ownership only. Creating or joining a shop requires verified DIU student eligibility."
     >
       {loading ? (
         <LoadingSkeleton rows={3} />

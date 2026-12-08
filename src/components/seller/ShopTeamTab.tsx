@@ -158,7 +158,7 @@ export function ShopTeamTab({
 
       {isOwner && (
         <Card>
-          <CardHeader><h2 className="text-base font-bold text-ink">Invite DIU Teammate (WF-05)</h2></CardHeader>
+          <CardHeader><h2 className="font-display text-base font-bold text-ink">Invite DIU Teammate</h2></CardHeader>
           <CardBody className="space-y-3">
             <form onSubmit={sendInvite} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
               <Input
@@ -207,11 +207,11 @@ export function ShopTeamTab({
 
       <Card>
         <CardHeader>
-          <h2 className="text-base font-bold text-ink">Ownership Succession & Transfer (WF-06 / GAP-02 Provisional)</h2>
+          <h2 className="font-display text-base font-bold text-ink">Ownership Succession &amp; Transfer</h2>
         </CardHeader>
         <CardBody className="space-y-4">
-          <BannerNotice tone="warning" title="Provisional Aggregate Notice (GAP-02)">
-            Pending ownership transfers use the isolated <code>ShopOwnershipTransfer</code> workflow pending final Founder/Security sign-off.
+          <BannerNotice tone="warning" title="Ownership Transfer Policy">
+            Pending ownership transfers require recipient acceptance before expiry and target DIU eligibility confirmation.
           </BannerNotice>
 
           {isOwner && (

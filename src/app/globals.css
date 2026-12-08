@@ -1,42 +1,169 @@
 @import "tailwindcss";
 
-@theme {
-  --color-brand-50: #fff7ed;
-  --color-brand-100: #ffedd5;
-  --color-brand-200: #fed7aa;
-  --color-brand-500: #f97316;
-  --color-brand-600: #ea580c;
-  --color-brand-700: #c2410c;
-  --color-brand-900: #7c2d12;
+@theme inline {
+  /* Approved Six-Color Brand System */
+  --color-espresso: #1A120E;
+  --color-roast: #3A2418;
+  --color-earthy: #6B4A2E;
+  --color-leather: #A88462;
+  --color-sand: #D5C4AE;
+  --color-graphite: #4A4A46;
 
-  --color-surface: #ffffff;
-  --color-canvas: #f8fafc;
-  --color-subtle: #f1f5f9;
-  --color-border: #e2e8f0;
-  --color-ink: #0f172a;
-  --color-ink-muted: #475569;
-  --color-ink-faint: #64748b;
+  /* Harmonized Light & Editorial Semantic Tokens */
+  --color-brand-50: #F8F3EB;
+  --color-brand-100: #EFE5D8;
+  --color-brand-200: #D5C4AE;
+  --color-brand-500: #A88462;
+  --color-brand-600: #6B4A2E;
+  --color-brand-700: #3A2418;
+  --color-brand-900: #1A120E;
 
-  --font-sans: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --color-surface: #FCF9F4;
+  --color-canvas: #F5EFE6;
+  --color-subtle: #EAE0D2;
+  --color-obsidian: #1A120E;
+  --color-obsidian-soft: #3A2418;
+  --color-border: #D5C4AE;
+  --color-border-strong: #3A2418;
+  --color-ink: #1A120E;
+  --color-ink-muted: #4A4A46;
+  --color-ink-faint: #6B4A2E;
+
+  --font-display: var(--font-display-loaded), system-ui, sans-serif;
+  --font-serif: var(--font-serif-loaded), Georgia, serif;
+  --font-sans: var(--font-sans-loaded), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: var(--font-mono-loaded), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
   html {
     color-scheme: light;
     scroll-behavior: smooth;
+    font-size: 16px;
   }
 
   body {
     background-color: var(--color-canvas);
     color: var(--color-ink);
     font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.625;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
+  h1, h2, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-editorial-serif {
+    font-family: var(--font-serif);
+  }
+
+  ::selection {
+    background-color: rgba(168, 132, 98, 0.32);
+    color: var(--color-espresso);
+  }
+
+  a {
+    text-underline-offset: 4px;
+  }
+
   :focus-visible {
-    outline: 2px solid var(--color-brand-600);
+    outline: 2px solid var(--color-leather);
     outline-offset: 2px;
   }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--color-canvas);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #D5C4AE;
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #A88462;
+  }
+}
+
+.tabular-price {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- RETRO-FUTURIST SYSTEMS --- */
+
+/* 1. Atmospheric Bronze, Copper & Champagne Aurora */
+@keyframes auroraDrift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.92;
+  }
+  100% {
+    transform: translate3d(-18px, 10px, 0) scale(1.06);
+    opacity: 1;
+  }
+}
+
+.aurora-hero {
+  background-color: #1A120E;
+  background-image:
+    radial-gradient(ellipse 64% 68% at 68% 42%, color-mix(in srgb, #A88462 34%, transparent) 0%, color-mix(in srgb, #A88462 14%, transparent) 44%, transparent 72%),
+    radial-gradient(ellipse 52% 62% at 16% 18%, color-mix(in srgb, #6B4A2E 42%, transparent) 0%, color-mix(in srgb, #6B4A2E 16%, transparent) 48%, transparent 74%),
+    radial-gradient(ellipse 46% 52% at 88% 82%, color-mix(in srgb, #D5C4AE 24%, transparent) 0%, color-mix(in srgb, #3A2418 40%, transparent) 54%, transparent 76%);
+}
+
+.aurora-espresso {
+  background-color: #1A120E;
+  background-image:
+    radial-gradient(ellipse 68% 72% at 22% 24%, color-mix(in srgb, #A88462 28%, transparent) 0%, color-mix(in srgb, #6B4A2E 14%, transparent) 45%, transparent 72%),
+    radial-gradient(ellipse 55% 60% at 82% 76%, color-mix(in srgb, #D5C4AE 20%, transparent) 0%, color-mix(in srgb, #3A2418 32%, transparent) 50%, transparent 75%);
+}
+
+.aurora-ambient-orb {
+  animation: auroraDrift 14s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora-ambient-orb {
+    animation: none !important;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* 2. Selective Specular Glassmorphism Surfaces */
+.glass-espresso {
+  background: linear-gradient(135deg, rgba(58, 36, 24, 0.56) 0%, rgba(26, 18, 14, 0.46) 100%);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid rgba(213, 196, 174, 0.32);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 236, 0.2),
+    0 18px 40px -16px rgba(0, 0, 0, 0.52);
+}
+
+.glass-sand {
+  background: linear-gradient(135deg, rgba(252, 249, 244, 0.78) 0%, rgba(234, 224, 210, 0.68) 100%);
+  backdrop-filter: blur(18px) saturate(125%);
+  -webkit-backdrop-filter: blur(18px) saturate(125%);
+  border: 1px solid rgba(168, 132, 98, 0.46);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 20px 44px -18px rgba(26, 18, 14, 0.22);
+}
+
+/* 3. Retro Archival Halftone Paper Texture */
+.retro-halftone {
+  background-image: radial-gradient(rgba(168, 132, 98, 0.16) 1px, transparent 1px);
+  background-size: 12px 12px;
 }

@@ -1,12 +1,20 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
+import zlib from 'node:zlib';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import jpeg from 'jpeg-js';
 import { NextRequest } from 'next/server';
-import { processAndStripImageMetadata } from '../../src/lib/integrations/image-processor';
+import {
+  extractImageDimensions,
+  generateSanitizedDerivatives,
+  processAndStripImageMetadata,
+} from '../../src/lib/integrations/image-processor';
 import { scanBufferWithClamAv } from '../../src/lib/integrations/clamav';
 import { sendSmtpMail } from '../../src/lib/integrations/smtp';
 import { checkRateLimitDistributed } from '../../src/lib/rate-limit';
+import { claimRedisKeyOnce } from '../../src/lib/integrations/redis-rate-limit';
 import {
   deletePrivateObject,
   getPrivateObject,
@@ -15,8 +23,14 @@ import {
 import {
   assertOidcConfigured,
   buildOidcAuthorizationUrl,
+  clearConsumedOidcTxMemoryForTests,
+  clearOidcJwksCache,
+  consumeOidcTransactionOnce,
+  createOidcTransactionToken,
   extractInstitutionalClaims,
   generatePkcePair,
+  verifyOidcIdToken,
+  verifyOidcTransactionToken,
 } from '../../src/lib/integrations/oidc';
 
 describe('Isolated External Integration Adapters (Protocol & Fail-Closed Verification)', () => {
@@ -405,6 +419,474 @@ describe('Isolated External Integration Adapters (Protocol & Fail-Closed Verific
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       });
+    }
+  });
+
+  it('verifies OIDC RS256 JWKS signatures, rejects tampered/expired/none tokens, and seals transactions', async () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pubJwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
+    pubJwk.kid = 'diu-key-1';
+    pubJwk.use = 'sig';
+    pubJwk.alg = 'RS256';
+
+    const discovery = {
+      issuer: 'https://sso.diu.edu.bd',
+      authorization_endpoint: 'https://sso.diu.edu.bd/oauth2/authorize',
+      token_endpoint: 'https://sso.diu.edu.bd/oauth2/token',
+      jwks_uri: 'https://sso.diu.edu.bd/.well-known/jwks.json',
+    };
+
+    const signJwt = (hdr: Record<string, unknown>, payload: Record<string, unknown>) => {
+      const h = Buffer.from(JSON.stringify(hdr)).toString('base64url');
+      const p = Buffer.from(JSON.stringify(payload)).toString('base64url');
+      const sig = crypto.sign('RSA-SHA256', Buffer.from(`${h}.${p}`), privateKey).toString('base64url');
+      return `${h}.${p}.${sig}`;
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const validJwt = signJwt(
+      { alg: 'RS256', kid: 'diu-key-1', typ: 'JWT' },
+      {
+        iss: 'https://sso.diu.edu.bd',
+        sub: 'student-oidc-01',
+        aud: 'diu-client',
+        nonce: 'nonce-abc',
+        email: 'rafiq.oidc@diu.edu.bd',
+        email_verified: true,
+        exp: nowSec + 300,
+        iat: nowSec,
+      }
+    );
+
+    const verified = await verifyOidcIdToken({
+      idToken: validJwt,
+      discovery,
+      clientId: 'diu-client',
+      expectedNonce: 'nonce-abc',
+      jwksOverride: { keys: [pubJwk as unknown as { kty: string }] },
+    });
+    assert.equal(verified.sub, 'student-oidc-01');
+
+    // Negative cases: nonce mismatch, wrong audience, expired, alg=none
+    await assert.rejects(
+      () =>
+        verifyOidcIdToken({
+          idToken: validJwt,
+          discovery,
+          clientId: 'diu-client',
+          expectedNonce: 'wrong-nonce',
+          jwksOverride: { keys: [pubJwk as unknown as { kty: string }] },
+        }),
+      /nonce mismatch/
+    );
+    await assert.rejects(
+      () =>
+        verifyOidcIdToken({
+          idToken: validJwt,
+          discovery,
+          clientId: 'other-client',
+          expectedNonce: 'nonce-abc',
+          jwksOverride: { keys: [pubJwk as unknown as { kty: string }] },
+        }),
+      /audience mismatch/
+    );
+    const expiredJwt = signJwt(
+      { alg: 'RS256', kid: 'diu-key-1' },
+      { iss: 'https://sso.diu.edu.bd', sub: 's1', aud: 'diu-client', nonce: 'n1', exp: nowSec - 120 }
+    );
+    await assert.rejects(
+      () =>
+        verifyOidcIdToken({
+          idToken: expiredJwt,
+          discovery,
+          clientId: 'diu-client',
+          expectedNonce: 'n1',
+          jwksOverride: { keys: [pubJwk as unknown as { kty: string }] },
+        }),
+      /expired/
+    );
+    const noneJwt = `${Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub: 'x' })).toString('base64url')}.`;
+    await assert.rejects(
+      () =>
+        verifyOidcIdToken({
+          idToken: noneJwt,
+          discovery,
+          clientId: 'diu-client',
+          expectedNonce: 'n1',
+          jwksOverride: { keys: [pubJwk as unknown as { kty: string }] },
+        }),
+      /Unsupported/
+    );
+
+    const sealed = createOidcTransactionToken({
+      state: 's-1',
+      nonce: 'n-1',
+      codeVerifier: 'ver-1',
+      next: '/dashboard',
+    });
+    const unsealed = verifyOidcTransactionToken(sealed);
+    assert.equal(unsealed?.codeVerifier, 'ver-1');
+    assert.equal(verifyOidcTransactionToken(`${sealed.slice(0, -2)}xx`), null);
+  });
+
+  it('downscales oversized PNG/JPEG/WebP images proportionally, strips EXIF/XMP, and rejects 5000px bombs', async () => {
+    // Build real 1600x800 PNG (exceeds 1200 CARD & 400 THUMB bounds cleanly)
+    const w = 1600;
+    const h = 800;
+    const raw = Buffer.alloc((w * 4 + 1) * h, 180);
+    for (let y = 0; y < h; y++) raw[y * (w * 4 + 1)] = 0;
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const crc32 = (b: Buffer) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < b.length; i++) {
+        c ^= b[i]!;
+        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+      }
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (t: string, d: Buffer) => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(d.length, 0);
+      const tb = Buffer.from(t, 'ascii');
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(Buffer.concat([tb, d])), 0);
+      return Buffer.concat([len, tb, d, crc]);
+    };
+    const realPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('tEXt', Buffer.from('Software\0LeakTest', 'latin1')),
+      chunk('IDAT', zlib.deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+
+    const pngDerivs = await generateSanitizedDerivatives(realPng, 'image/png');
+    assert.equal(pngDerivs.card.width, 1200);
+    assert.equal(pngDerivs.card.height, 600);
+    assert.equal(pngDerivs.thumb.width, 400);
+    assert.equal(pngDerivs.thumb.height, 200);
+    assert.equal(pngDerivs.card.bytes.includes('LeakTest'), false);
+    assert.deepEqual(extractImageDimensions(pngDerivs.thumb.bytes, 'image/png'), { width: 400, height: 200 });
+
+    // Real 1600x800 JPEG + injected APP1 EXIF marker
+    const jpgRaw = Buffer.alloc(w * h * 4, 210);
+    const encJpg = Buffer.from(jpeg.encode({ data: jpgRaw, width: w, height: h }, 70).data);
+    const app1Body = Buffer.from('Exif\0\0PrivateCameraSerial', 'latin1');
+    const app1 = Buffer.concat([
+      Buffer.from([0xff, 0xe1]),
+      Buffer.from([(app1Body.length + 2) >> 8, (app1Body.length + 2) & 0xff]),
+      app1Body,
+    ]);
+    const dirtyRealJpg = Buffer.concat([encJpg.subarray(0, 2), app1, encJpg.subarray(2)]);
+    const jpgDerivs = await generateSanitizedDerivatives(dirtyRealJpg, 'image/jpeg');
+    assert.equal(jpgDerivs.card.width, 1200);
+    assert.equal(jpgDerivs.card.height, 600);
+    assert.equal(jpgDerivs.thumb.width, 400);
+    assert.equal(jpgDerivs.thumb.height, 200);
+    assert.equal(jpgDerivs.card.bytes.includes('PrivateCameraSerial'), false);
+
+    // Real 1600x800 WebP + injected EXIF & XMP metadata chunks
+    const { default: encodeWebp, init: initWebpEnc } = await import('@jsquash/webp/encode.js');
+    const { simd } = await import('wasm-feature-detect');
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const encWasm = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        'node_modules/@jsquash/webp',
+        (await simd()) ? 'codec/enc/webp_enc_simd.wasm' : 'codec/enc/webp_enc.wasm'
+      )
+    );
+    await (initWebpEnc as unknown as (mod: WebAssembly.Module) => Promise<unknown>)(
+      new WebAssembly.Module(encWasm)
+    );
+    const webpPixels = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < webpPixels.length; i += 4) {
+      webpPixels[i] = 104;
+      webpPixels[i + 1] = 74;
+      webpPixels[i + 2] = 46;
+      webpPixels[i + 3] = 255;
+    }
+    const cleanEncodedWebp = Buffer.from(
+      await encodeWebp({ data: webpPixels, width: w, height: h, colorSpace: 'srgb' } as ImageData, {
+        quality: 75,
+      })
+    );
+    const makeWebpChunk = (fourCc: string, payload: Buffer) => {
+      const hdr = Buffer.alloc(8);
+      hdr.write(fourCc, 0, 4, 'ascii');
+      hdr.writeUInt32LE(payload.length, 4);
+      const pad = payload.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0);
+      return Buffer.concat([hdr, payload, pad]);
+    };
+    const vp8xMeta = Buffer.alloc(10);
+    vp8xMeta[0] = 0x0c; // EXIF + XMP flags
+    vp8xMeta[4] = (w - 1) & 0xff;
+    vp8xMeta[5] = ((w - 1) >> 8) & 0xff;
+    vp8xMeta[6] = ((w - 1) >> 16) & 0xff;
+    vp8xMeta[7] = (h - 1) & 0xff;
+    vp8xMeta[8] = ((h - 1) >> 8) & 0xff;
+    vp8xMeta[9] = ((h - 1) >> 16) & 0xff;
+    const dirtyWebpBody = Buffer.concat([
+      makeWebpChunk('VP8X', vp8xMeta),
+      makeWebpChunk('EXIF', Buffer.from('WebpPrivateExifLocation', 'latin1')),
+      makeWebpChunk('XMP ', Buffer.from('<xmp>WebpPrivateXmpAuthor</xmp>', 'latin1')),
+      cleanEncodedWebp.subarray(12),
+    ]);
+    const dirtyRiffHdr = Buffer.alloc(12);
+    dirtyRiffHdr.write('RIFF', 0, 4, 'ascii');
+    dirtyRiffHdr.writeUInt32LE(4 + dirtyWebpBody.length, 4);
+    dirtyRiffHdr.write('WEBP', 8, 4, 'ascii');
+    const dirtyRealWebp = Buffer.concat([dirtyRiffHdr, dirtyWebpBody]);
+
+    const webpDerivs = await generateSanitizedDerivatives(dirtyRealWebp, 'image/webp');
+    assert.equal(webpDerivs.sourceWidth, 1600);
+    assert.equal(webpDerivs.sourceHeight, 800);
+    assert.equal(webpDerivs.card.width, 1200);
+    assert.equal(webpDerivs.card.height, 600);
+    assert.equal(webpDerivs.thumb.width, 400);
+    assert.equal(webpDerivs.thumb.height, 200);
+    assert.equal(webpDerivs.card.bytes.includes('WebpPrivateExifLocation'), false);
+    assert.equal(webpDerivs.thumb.bytes.includes('WebpPrivateXmpAuthor'), false);
+    assert.notDeepEqual(webpDerivs.card.bytes, dirtyRealWebp);
+    assert.notDeepEqual(webpDerivs.thumb.bytes, webpDerivs.card.bytes);
+    assert.deepEqual(extractImageDimensions(webpDerivs.card.bytes, 'image/webp'), {
+      width: 1200,
+      height: 600,
+    });
+    assert.deepEqual(extractImageDimensions(webpDerivs.thumb.bytes, 'image/webp'), {
+      width: 400,
+      height: 200,
+    });
+
+    // Small 600x300 WebP must still re-encode derivatives (never pass through raw original with metadata)
+    const smallWebp = Buffer.from(
+      await encodeWebp(
+        {
+          data: new Uint8ClampedArray(600 * 300 * 4).fill(180),
+          width: 600,
+          height: 300,
+          colorSpace: 'srgb',
+        } as ImageData,
+        { quality: 75 }
+      )
+    );
+    const smallWebpDerivs = await generateSanitizedDerivatives(smallWebp, 'image/webp');
+    assert.equal(smallWebpDerivs.card.width, 600);
+    assert.equal(smallWebpDerivs.card.height, 300);
+    assert.equal(smallWebpDerivs.thumb.width, 400);
+    assert.equal(smallWebpDerivs.thumb.height, 200);
+
+    // Malformed WebP container / corrupt VP8 stream fails closed
+    const badVp8Body = makeWebpChunk('VP8 ', Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05]));
+    const badRiffHdr = Buffer.alloc(12);
+    badRiffHdr.write('RIFF', 0, 4, 'ascii');
+    badRiffHdr.writeUInt32LE(4 + badVp8Body.length, 4);
+    badRiffHdr.write('WEBP', 8, 4, 'ascii');
+    await assert.rejects(() =>
+      generateSanitizedDerivatives(Buffer.concat([badRiffHdr, badVp8Body]), 'image/webp')
+    );
+
+    // Oversized 5000x5000 WebP dimension bomb rejected fail-closed before pixel allocation
+    const bombVp8x = Buffer.alloc(10);
+    bombVp8x[4] = 4999 & 0xff;
+    bombVp8x[5] = (4999 >> 8) & 0xff;
+    bombVp8x[7] = 4999 & 0xff;
+    bombVp8x[8] = (4999 >> 8) & 0xff;
+    const bombWebpBody = Buffer.concat([makeWebpChunk('VP8X', bombVp8x), makeWebpChunk('VP8 ', Buffer.alloc(10))]);
+    const bombRiffHdr = Buffer.alloc(12);
+    bombRiffHdr.write('RIFF', 0, 4, 'ascii');
+    bombRiffHdr.writeUInt32LE(4 + bombWebpBody.length, 4);
+    bombRiffHdr.write('WEBP', 8, 4, 'ascii');
+    await assert.rejects(
+      () => generateSanitizedDerivatives(Buffer.concat([bombRiffHdr, bombWebpBody]), 'image/webp'),
+      /exceed safe bounds/
+    );
+
+    // Oversized 5000x5000 PNG dimension bomb rejected fail-closed
+    const bombIhdr = Buffer.alloc(13);
+    bombIhdr.writeUInt32BE(5000, 0);
+    bombIhdr.writeUInt32BE(5000, 4);
+    bombIhdr[8] = 8;
+    bombIhdr[9] = 6;
+    const bombPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', bombIhdr),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+    await assert.rejects(() => generateSanitizedDerivatives(bombPng, 'image/png'), /exceed safe bounds/);
+  });
+
+  it('claims atomic Redis SET NX PX lock once and blocks replay attempts', async () => {
+    const store = new Set<string>();
+    const redisServer = net.createServer((socket) => {
+      socket.on('data', (chunk) => {
+        const lines = chunk.toString('utf8').split('\r\n');
+        const key = lines[4] ?? '';
+        if (store.has(key)) {
+          socket.write('$-1\r\n');
+        } else {
+          store.add(key);
+          socket.write('+OK\r\n');
+        }
+      });
+    });
+    await new Promise<void>((resolve) => redisServer.listen(0, '127.0.0.1', resolve));
+    const port = (redisServer.address() as net.AddressInfo).port;
+    const prevUrl = process.env.REDIS_URL;
+    try {
+      process.env.REDIS_URL = `redis://127.0.0.1:${port}`;
+      assert.equal(await claimRedisKeyOnce('diu:mfa:totp:acc1:999', 120_000), true);
+      assert.equal(await claimRedisKeyOnce('diu:mfa:totp:acc1:999', 120_000), false);
+    } finally {
+      redisServer.close();
+      if (prevUrl === undefined) delete process.env.REDIS_URL;
+      else process.env.REDIS_URL = prevUrl;
+    }
+  });
+
+  it('caches OIDC JWKS, refreshes once on key rotation / unknown kid, rejects mismatched azp / future nbf, and consumes callback tx once', async () => {
+    const k1 = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const k2 = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const jwk1 = { ...k1.publicKey.export({ format: 'jwk' }), kid: 'rot-key-1', use: 'sig', alg: 'RS256' };
+    const jwk2 = { ...k2.publicKey.export({ format: 'jwk' }), kid: 'rot-key-2', use: 'sig', alg: 'RS256' };
+
+    const signJwtWith = (priv: crypto.KeyObject, hdr: Record<string, unknown>, claims: Record<string, unknown>) => {
+      const h = Buffer.from(JSON.stringify(hdr)).toString('base64url');
+      const p = Buffer.from(JSON.stringify(claims)).toString('base64url');
+      const s = crypto.sign('RSA-SHA256', Buffer.from(`${h}.${p}`, 'utf8'), priv).toString('base64url');
+      return `${h}.${p}.${s}`;
+    };
+
+    const discovery = {
+      issuer: 'https://sso.diu.edu.bd',
+      authorization_endpoint: 'https://sso.diu.edu.bd/authorize',
+      token_endpoint: 'https://sso.diu.edu.bd/token',
+      jwks_uri: 'https://sso.diu.edu.bd/.well-known/jwks.json',
+    };
+
+    let jwksFetchCount = 0;
+    let activeKeys = [jwk1];
+    const origFetch = globalThis.fetch;
+    clearOidcJwksCache();
+    clearConsumedOidcTxMemoryForTests();
+
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === discovery.jwks_uri) {
+          jwksFetchCount += 1;
+          return new Response(JSON.stringify({ keys: activeKeys }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        throw new Error(`Unexpected fetch URL in OIDC test: ${url}`);
+      }) as typeof fetch;
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const tokenK1 = signJwtWith(
+        k1.privateKey,
+        { alg: 'RS256', kid: 'rot-key-1', typ: 'JWT' },
+        { iss: discovery.issuer, sub: 'u1', aud: 'diu-client', nonce: 'n1', exp: nowSec + 300, iat: nowSec }
+      );
+      await verifyOidcIdToken({ idToken: tokenK1, discovery, clientId: 'diu-client', expectedNonce: 'n1' });
+      assert.equal(jwksFetchCount, 1);
+
+      // Second call uses cached JWKS without hitting network
+      await verifyOidcIdToken({ idToken: tokenK1, discovery, clientId: 'diu-client', expectedNonce: 'n1' });
+      assert.equal(jwksFetchCount, 1);
+
+      // IdP rotates to rot-key-2 while cache holds rot-key-1; unknown kid triggers one cache-bypass refresh
+      activeKeys = [jwk1, jwk2];
+      const tokenK2 = signJwtWith(
+        k2.privateKey,
+        { alg: 'RS256', kid: 'rot-key-2', typ: 'JWT' },
+        { iss: discovery.issuer, sub: 'u2', aud: 'diu-client', nonce: 'n2', exp: nowSec + 300, iat: nowSec }
+      );
+      const verifiedK2 = await verifyOidcIdToken({
+        idToken: tokenK2,
+        discovery,
+        clientId: 'diu-client',
+        expectedNonce: 'n2',
+      });
+      assert.equal(verifiedK2.sub, 'u2');
+      assert.equal(jwksFetchCount, 2);
+
+      // Truly unknown kid still fails closed
+      const rogueToken = signJwtWith(
+        k2.privateKey,
+        { alg: 'RS256', kid: 'rogue-unknown-kid', typ: 'JWT' },
+        { iss: discovery.issuer, sub: 'u2', aud: 'diu-client', nonce: 'n2', exp: nowSec + 300 }
+      );
+      await assert.rejects(
+        () => verifyOidcIdToken({ idToken: rogueToken, discovery, clientId: 'diu-client', expectedNonce: 'n2' }),
+        /signature verification failed/
+      );
+
+      // Mismatched azp rejected even with matching single-string aud; multi-aud without azp rejected; future nbf/iat rejected
+      const badAzpToken = signJwtWith(
+        k2.privateKey,
+        { alg: 'RS256', kid: 'rot-key-2' },
+        { iss: discovery.issuer, sub: 'u2', aud: 'diu-client', azp: 'other-client', nonce: 'n2', exp: nowSec + 300 }
+      );
+      await assert.rejects(
+        () =>
+          verifyOidcIdToken({
+            idToken: badAzpToken,
+            discovery,
+            clientId: 'diu-client',
+            expectedNonce: 'n2',
+            jwksOverride: { keys: [jwk2 as unknown as { kty: string }] },
+          }),
+        /audience mismatch/
+      );
+
+      const multiAudNoAzp = signJwtWith(
+        k2.privateKey,
+        { alg: 'RS256', kid: 'rot-key-2' },
+        { iss: discovery.issuer, sub: 'u2', aud: ['diu-client', 'second-aud'], nonce: 'n2', exp: nowSec + 300 }
+      );
+      await assert.rejects(
+        () =>
+          verifyOidcIdToken({
+            idToken: multiAudNoAzp,
+            discovery,
+            clientId: 'diu-client',
+            expectedNonce: 'n2',
+            jwksOverride: { keys: [jwk2 as unknown as { kty: string }] },
+          }),
+        /audience mismatch/
+      );
+
+      const futureNbfToken = signJwtWith(
+        k2.privateKey,
+        { alg: 'RS256', kid: 'rot-key-2' },
+        { iss: discovery.issuer, sub: 'u2', aud: 'diu-client', nonce: 'n2', nbf: nowSec + 300, exp: nowSec + 600 }
+      );
+      await assert.rejects(
+        () =>
+          verifyOidcIdToken({
+            idToken: futureNbfToken,
+            discovery,
+            clientId: 'diu-client',
+            expectedNonce: 'n2',
+            jwksOverride: { keys: [jwk2 as unknown as { kty: string }] },
+          }),
+        /not valid yet/
+      );
+
+      // One-time callback tx consumption rejects exact state+nonce replay
+      assert.equal(await consumeOidcTransactionOnce({ state: 'st-once', nonce: 'nn-once', exp: Date.now() + 60_000 }), true);
+      assert.equal(await consumeOidcTransactionOnce({ state: 'st-once', nonce: 'nn-once', exp: Date.now() + 60_000 }), false);
+    } finally {
+      globalThis.fetch = origFetch;
+      clearOidcJwksCache();
+      clearConsumedOidcTxMemoryForTests();
     }
   });
 });

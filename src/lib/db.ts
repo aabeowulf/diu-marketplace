@@ -92,8 +92,6 @@ export async function ensurePgliteMigrated(): Promise<void> {
       const check = await pglite.query<{ exists: string | null }>(
         `SELECT to_regclass('public.account') AS exists;`
       );
-      if (check.rows[0]?.exists) return;
-
       const migrationsDir = path.resolve(process.cwd(), 'prisma', 'migrations');
       if (!fs.existsSync(migrationsDir)) return;
 
@@ -102,6 +100,20 @@ export async function ensurePgliteMigrated(): Promise<void> {
         .filter((d) => d.isDirectory())
         .map((d) => d.name)
         .sort();
+
+      if (check.rows[0]?.exists) {
+        // Apply additive 0004+ migrations idempotently to pre-existing local PGlite volumes
+        const mfaCheck = await pglite.query<{ exists: string | null }>(
+          `SELECT to_regclass('public.auth_adapter_mfa_recovery_code') AS exists;`
+        );
+        if (!mfaCheck.rows[0]?.exists) {
+          const sql0004 = path.join(migrationsDir, '0004_mfa_recovery_codes', 'migration.sql');
+          if (fs.existsSync(sql0004)) {
+            await pglite.exec(fs.readFileSync(sql0004, 'utf8').replace(/^\uFEFF/, ''));
+          }
+        }
+        return;
+      }
 
       for (const folder of folders) {
         const sqlPath = path.join(migrationsDir, folder, 'migration.sql');

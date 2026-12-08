@@ -21,7 +21,7 @@ export function ShopProfileTab({
   const [name, setName] = useState(shop.displayName);
   const [tagline, setTagline] = useState(shop.tagline ?? '');
   const [description, setDescription] = useState(shop.description ?? '');
-  const [brandColor, setBrandColor] = useState(shop.brandColor ?? '#EA580C');
+  const [brandColor, setBrandColor] = useState(shop.brandColor ?? '#6B4A2E');
   const [categoryId, setCategoryId] = useState(shop.primaryCategoryId ?? '');
 
   const [contactType, setContactType] = useState('WHATSAPP');
@@ -170,9 +170,9 @@ export function ShopProfileTab({
       <Card>
         <CardHeader className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-ink">Lifecycle & Status (GAP-20 Reconciled)</h2>
+            <h2 className="font-display text-base font-bold text-ink">Lifecycle &amp; Storefront Status</h2>
             <p className="text-xs text-ink-muted">
-              D-16: <strong>{shop.shopStatus}</strong> • D-17 Conceptual: <strong>{shop.conceptualD17State}</strong>
+              Status: <strong>{shop.shopStatus}</strong> · State: <strong>{shop.conceptualD17State}</strong>
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -246,7 +246,7 @@ export function ShopProfileTab({
           </div>
           {canEdit && (
             <form onSubmit={addContact} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-              <Select value={contactType} onChange={(e) => setContactType(e.target.value)}>
+              <Select aria-label="Contact channel type" value={contactType} onChange={(e) => setContactType(e.target.value)}>
                 <option value="WHATSAPP">WhatsApp</option>
                 <option value="PHONE">Phone</option>
                 <option value="EMAIL">Email</option>
@@ -254,8 +254,8 @@ export function ShopProfileTab({
                 <option value="INSTAGRAM">Instagram</option>
                 <option value="WEBSITE">Website</option>
               </Select>
-              <Input required value={contactValue} onChange={(e) => setContactValue(e.target.value)} placeholder="+88017..." />
-              <Input value={contactLabel} onChange={(e) => setContactLabel(e.target.value)} placeholder="Label (optional)" />
+              <Input aria-label="Contact destination" required value={contactValue} onChange={(e) => setContactValue(e.target.value)} placeholder="+88017..." />
+              <Input aria-label="Contact display label (optional)" value={contactLabel} onChange={(e) => setContactLabel(e.target.value)} placeholder="Label (optional)" />
               <Button type="submit" variant="secondary">Add Contact</Button>
             </form>
           )}
@@ -266,12 +266,12 @@ export function ShopProfileTab({
         <CardHeader><h2 className="text-base font-bold text-ink">Coarse Campus Location (No Residential Addresses)</h2></CardHeader>
         <CardBody>
           <form onSubmit={saveLocation} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <Select value={locType} onChange={(e) => setLocType(e.target.value)} disabled={!canEdit}>
+            <Select aria-label="Campus location type" value={locType} onChange={(e) => setLocType(e.target.value)} disabled={!canEdit}>
               <option value="CAMPUS_AREA">Campus Area</option>
               <option value="PUBLIC_PICKUP_LANDMARK">Public Pickup Landmark</option>
               <option value="ONLINE_ONLY">Online Only</option>
             </Select>
-            <Input value={locLabel} onChange={(e) => setLocLabel(e.target.value)} placeholder="e.g. AB-4 Main Gate, DSC" disabled={!canEdit} required />
+            <Input aria-label="Campus location label" value={locLabel} onChange={(e) => setLocLabel(e.target.value)} placeholder="e.g. AB-4 Main Gate, DSC" disabled={!canEdit} required />
             {canEdit && <Button type="submit" variant="secondary">Update Location</Button>}
           </form>
         </CardBody>
@@ -280,10 +280,10 @@ export function ShopProfileTab({
       {isOwner && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Card>
-            <CardHeader><h2 className="text-base font-bold text-ink">Change Shop Slug (WF-12)</h2></CardHeader>
+            <CardHeader><h2 className="text-base font-bold text-ink">Change Shop Slug</h2></CardHeader>
             <CardBody>
               <form onSubmit={changeSlug} className="flex gap-2">
-                <Input value={newSlug} onChange={(e) => setNewSlug(e.target.value.toLowerCase())} required />
+                <Input aria-label="Shop slug" value={newSlug} onChange={(e) => setNewSlug(e.target.value.toLowerCase())} required />
                 <Button type="submit" variant="secondary">Update Slug</Button>
               </form>
             </CardBody>
@@ -294,6 +294,7 @@ export function ShopProfileTab({
             <CardBody>
               <form onSubmit={requestDeletion} className="flex gap-2">
                 <Input
+                  aria-label="Confirm deletion by typing DELETE"
                   value={deleteConfirm}
                   onChange={(e) => setDeleteConfirm(e.target.value)}
                   placeholder='Type "DELETE" to confirm'

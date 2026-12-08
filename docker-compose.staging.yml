@@ -1,11 +1,11 @@
 # ==============================================================================
 # DIU Marketplace — Reproducible PostgreSQL 16+ Staging Environment
-# Brings up PostgreSQL 16, Redis 7, MinIO (S3-compatible), Mailpit (SMTP),
-# plus optional ClamAV (--profile clamav) and App/Outbox Worker (--profile app).
+# Brings up pinned PostgreSQL 16, Redis 7, SeaweedFS (S3-compatible), Mailpit (SMTP),
+# plus mandatory ClamAV for --profile app (or standalone via --profile clamav).
 # ==============================================================================
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine
     container_name: diu-staging-postgres
     restart: unless-stopped
     environment:
@@ -23,7 +23,7 @@ services:
       retries: 12
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine
     container_name: diu-staging-redis
     restart: unless-stopped
     ports:
@@ -36,7 +36,7 @@ services:
       retries: 10
 
   s3:
-    image: chrislusf/seaweedfs:latest
+    image: chrislusf/seaweedfs:4.56
     container_name: diu-staging-s3
     restart: unless-stopped
     environment:
@@ -62,20 +62,31 @@ services:
       retries: 12
 
   mailpit:
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.34.1
     container_name: diu-staging-mailpit
     restart: unless-stopped
     ports:
       - "${SMTP_PORT:-1025}:1025"
       - "${MAILPIT_UI_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8025/api/v1/info >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   clamav:
-    image: clamav/clamav:stable
+    image: clamav/clamav:1.5.5
     container_name: diu-staging-clamav
-    profiles: ["clamav"]
+    profiles: ["clamav", "app"]
     restart: unless-stopped
     ports:
       - "${CLAMAV_PORT:-3310}:3310"
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
 
   migrate:
     build:
@@ -107,6 +118,10 @@ services:
         condition: service_healthy
       s3:
         condition: service_healthy
+      mailpit:
+        condition: service_healthy
+      clamav:
+        condition: service_healthy
       migrate:
         condition: service_completed_successfully
     ports:
@@ -127,10 +142,16 @@ services:
       S3_BUCKET_APPROVED: diu-media-approved
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-diu_staging_minio}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-diu_staging_minio_secret_key}
-      MEDIA_SCANNER_MODE: ${MEDIA_SCANNER_MODE:-local_signature_and_magic_verifier}
+      IMAGE_PROCESSOR_MODE: strip_metadata
+      MEDIA_SCANNER_MODE: clamav
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
       EMAIL_ADAPTER_MODE: smtp
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
+      SMTP_FROM: ${SMTP_FROM:-no-reply@diu-staging.local}
+      # Local staging uses Mailpit over internal compose network; shared staging/production SMTP must set SMTP_SECURE=true
+      SMTP_SECURE: ${SMTP_SECURE:-false}
 
   worker:
     build:
@@ -144,6 +165,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      mailpit:
+        condition: service_healthy
       migrate:
         condition: service_completed_successfully
     command: ["sh", "-c", "while true; do npm run worker:outbox; sleep 15; done"]
@@ -156,6 +179,8 @@ services:
       EMAIL_ADAPTER_MODE: smtp
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
+      SMTP_FROM: ${SMTP_FROM:-no-reply@diu-staging.local}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
 
 volumes:
   diu_staging_pgdata:

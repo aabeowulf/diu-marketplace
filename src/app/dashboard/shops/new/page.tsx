@@ -79,8 +79,8 @@ export default function CreateShopPage() {
         </CardHeader>
         <CardBody>
           <form onSubmit={handleSubmit} className="space-y-4">
-            <BannerNotice tone="info" title="Publication Rules (WF-02)">
-              Your shop starts as a private Draft. Add at least one public contact method to publish it, and publish at least one product to appear in marketplace discovery.
+            <BannerNotice tone="info" title="Publication Rules">
+              Your shop starts as a private Draft. Add at least one public contact method to publish your storefront, and publish at least one listing to appear in public directories.
             </BannerNotice>
 
             <div>

@@ -75,6 +75,34 @@ export const LocalLoginRequestSchema = z
     password: z.string().min(1).max(128),
     clientType: z.enum(['BROWSER', 'NATIVE']).optional(),
     totpCode: z.string().trim().min(6).max(12).optional(),
+    recoveryCode: z.string().trim().min(6).max(32).optional(),
+  })
+  .strict();
+
+export const TotpEnrollRequestSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+
+export const TotpConfirmRequestSchema = z
+  .object({
+    enrollmentToken: z.string().trim().min(20).max(1024),
+    totpCode: z.string().trim().regex(/^\d{6}$/, '6-digit TOTP code is required.'),
+  })
+  .strict();
+
+export const TotpDisableRequestSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(128).optional(),
+    totpCode: z.string().trim().regex(/^\d{6}$/).optional(),
+    recoveryCode: z.string().trim().min(6).max(32).optional(),
+  })
+  .strict();
+
+export const AdminMfaResetRequestSchema = z
+  .object({
+    reason: z.string().trim().min(4).max(500),
   })
   .strict();
 

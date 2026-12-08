@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import zlib from 'node:zlib';
 import { ensurePgliteMigrated, getDb } from '../src/lib/db';
 import { hashPassword, sha256Hex } from '../src/lib/crypto';
@@ -115,10 +117,35 @@ function getSeedMediaKeys(spec: SeedMediaSpec) {
   };
 }
 
+const SEED_STUDIO_FILES: Record<SeedMediaSpec['key'], string> = {
+  keyboard: 'keyboard.png',
+  headphones: 'headphones.png',
+  laptop: 'macbook.png',
+  book: 'algorithms-book.png',
+};
+
+function loadSeedMediaBuffer(spec: SeedMediaSpec): Buffer {
+  const assetPath = path.resolve(
+    process.cwd(),
+    'public',
+    'images',
+    'seed',
+    SEED_STUDIO_FILES[spec.key]
+  );
+  try {
+    if (fs.existsSync(assetPath)) {
+      return fs.readFileSync(assetPath);
+    }
+  } catch {
+    // Fall back to deterministic PNG generator
+  }
+  return createSamplePngBuffer(spec.rgb[0], spec.rgb[1], spec.rgb[2]);
+}
+
 async function ensureSeedMediaObjects(): Promise<Map<SeedMediaSpec['key'], { spec: SeedMediaSpec; pngBuf: Buffer; checksum: string }>> {
   const prepared = new Map<SeedMediaSpec['key'], { spec: SeedMediaSpec; pngBuf: Buffer; checksum: string }>();
   for (const spec of SEED_MEDIA_SPECS) {
-    const pngBuf = createSamplePngBuffer(spec.rgb[0], spec.rgb[1], spec.rgb[2]);
+    const pngBuf = loadSeedMediaBuffer(spec);
     const checksum = sha256Hex(pngBuf);
     const keys = getSeedMediaKeys(spec);
 
@@ -178,8 +205,8 @@ async function repairSeedOwnedMediaObjects(
 
   for (const [objectKey, spec] of repairs.entries()) {
     const existing = await getPrivateObject('approved', objectKey);
-    if (!existing) {
-      const expectedPng = createSamplePngBuffer(spec.rgb[0], spec.rgb[1], spec.rgb[2]);
+    const expectedPng = loadSeedMediaBuffer(spec);
+    if (!existing || (existing.length < 512 && expectedPng.length > 512)) {
       await putPrivateObject('approved', objectKey, expectedPng, 'image/png');
     }
   }
@@ -575,8 +602,8 @@ export async function runSeed(): Promise<void> {
             detectedMimeType: 'image/png',
             fileSizeBytes: BigInt(pngBuf.length),
             sha256Checksum: checksum,
-            widthPx: 64,
-            heightPx: 64,
+            widthPx: 800,
+            heightPx: 600,
             assetStatus: 'READY',
             scanResult: 'CLEAN',
             approvedAt: new Date(),
@@ -590,8 +617,8 @@ export async function runSeed(): Promise<void> {
               storageObjectKey: keys.derivKey,
               mimeType: 'image/png',
               fileSizeBytes: BigInt(pngBuf.length),
-              widthPx: 64,
-              heightPx: 64,
+              widthPx: 800,
+              heightPx: 600,
             },
             {
               mediaAssetId: asset.id,
@@ -599,8 +626,8 @@ export async function runSeed(): Promise<void> {
               storageObjectKey: keys.thumbKey,
               mimeType: 'image/png',
               fileSizeBytes: BigInt(pngBuf.length),
-              widthPx: 64,
-              heightPx: 64,
+              widthPx: 800,
+              heightPx: 600,
             },
           ],
         });

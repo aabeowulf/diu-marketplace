@@ -8,7 +8,7 @@ export const Input = React.forwardRef<
   <input
     ref={ref}
     className={cn(
-      'flex h-10 w-full rounded-lg border border-border bg-white px-3 py-2 text-sm text-ink placeholder:text-ink-faint transition-colors focus:border-brand-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-subtle',
+      'flex h-11 w-full rounded-[10px] border border-sand bg-surface px-3.5 py-2 text-sm text-espresso shadow-[0_1px_2px_rgba(26,18,14,0.04)] placeholder:text-graphite/80 transition-all focus:border-roast focus:outline-none focus:ring-2 focus:ring-leather/30 disabled:cursor-not-allowed disabled:bg-subtle',
       className
     )}
     {...props}
@@ -23,7 +23,7 @@ export const Textarea = React.forwardRef<
   <textarea
     ref={ref}
     className={cn(
-      'flex min-h-[96px] w-full rounded-lg border border-border bg-white px-3 py-2 text-sm text-ink placeholder:text-ink-faint transition-colors focus:border-brand-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-subtle',
+      'flex min-h-[104px] w-full rounded-[10px] border border-sand bg-surface px-3.5 py-2.5 text-sm text-espresso shadow-[0_1px_2px_rgba(26,18,14,0.04)] placeholder:text-graphite/80 transition-all focus:border-roast focus:outline-none focus:ring-2 focus:ring-leather/30 disabled:cursor-not-allowed disabled:bg-subtle',
       className
     )}
     {...props}
@@ -38,7 +38,7 @@ export const Select = React.forwardRef<
   <select
     ref={ref}
     className={cn(
-      'flex h-10 w-full rounded-lg border border-border bg-white px-3 py-2 text-sm text-ink transition-colors focus:border-brand-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-subtle',
+      'flex h-11 w-full rounded-[10px] border border-sand bg-surface px-3.5 py-2 text-sm text-espresso shadow-[0_1px_2px_rgba(26,18,14,0.04)] transition-all focus:border-roast focus:outline-none focus:ring-2 focus:ring-leather/30 disabled:cursor-not-allowed disabled:bg-subtle',
       className
     )}
     {...props}
@@ -54,7 +54,7 @@ export function Label({
 }: React.LabelHTMLAttributes<HTMLLabelElement>) {
   return (
     <label
-      className={cn('block text-xs font-semibold text-ink mb-1.5', className)}
+      className={cn('mb-1.5 block text-xs font-semibold text-espresso', className)}
       {...props}
     />
   );

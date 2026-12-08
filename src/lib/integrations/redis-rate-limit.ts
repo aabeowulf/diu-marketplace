@@ -14,7 +14,7 @@ function encodeRespCommand(args: string[]): string {
   );
 }
 
-function execRedisCommands(redisUrl: string, commands: string[][]): Promise<number[]> {
+function execRedisRawReplies(redisUrl: string, commands: string[][]): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const u = new URL(redisUrl);
     const port = u.port ? Number.parseInt(u.port, 10) : 6379;
@@ -69,21 +69,7 @@ function execRedisCommands(redisUrl: string, commands: string[][]): Promise<numb
       socket.destroy();
 
       const startIdx = u.password ? 1 : 0;
-      const numbers: number[] = [];
-      for (let i = startIdx; i < completeLines.length; i++) {
-        const line = completeLines[i]!;
-        if (line.startsWith(':')) {
-          const parsed = Number.parseInt(line.slice(1), 10);
-          if (!Number.isFinite(parsed)) {
-            reject(new Error(`Invalid Redis integer reply: ${line}`));
-            return;
-          }
-          numbers.push(parsed);
-        } else {
-          numbers.push(1);
-        }
-      }
-      resolve(numbers);
+      resolve(completeLines.slice(startIdx));
     });
 
     socket.once('timeout', () => {
@@ -94,6 +80,38 @@ function execRedisCommands(redisUrl: string, commands: string[][]): Promise<numb
       fail(err);
     });
   });
+}
+
+async function execRedisCommands(redisUrl: string, commands: string[][]): Promise<number[]> {
+  const lines = await execRedisRawReplies(redisUrl, commands);
+  const numbers: number[] = [];
+  for (const line of lines) {
+    if (line.startsWith(':')) {
+      const parsed = Number.parseInt(line.slice(1), 10);
+      if (!Number.isFinite(parsed)) {
+        throw new Error(`Invalid Redis integer reply: ${line}`);
+      }
+      numbers.push(parsed);
+    } else {
+      numbers.push(1);
+    }
+  }
+  return numbers;
+}
+
+/**
+ * Atomically claims a single-use key across instances using Redis SET key 1 PX ttlMs NX.
+ * Returns true if claimed cleanly, false if already claimed (replay), or throws if Redis errors.
+ */
+export async function claimRedisKeyOnce(key: string, ttlMs: number): Promise<boolean> {
+  const cfg = getConfig();
+  if (!cfg.redisUrl) {
+    throw new Error('REDIS_URL is not configured');
+  }
+  const [reply] = await execRedisRawReplies(cfg.redisUrl, [
+    ['SET', key, '1', 'PX', String(ttlMs), 'NX'],
+  ]);
+  return reply === '+OK';
 }
 
 export async function checkRedisRateLimit(

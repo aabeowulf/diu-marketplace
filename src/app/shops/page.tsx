@@ -20,7 +20,12 @@ function ShopsDirectoryContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  async function loadShops(override?: { q?: string; category?: string; cursor?: string; append?: boolean }) {
+  async function loadShops(override?: {
+    q?: string;
+    category?: string;
+    cursor?: string;
+    append?: boolean;
+  }) {
     const activeQ = override?.q !== undefined ? override.q : q;
     const activeCat = override?.category !== undefined ? override.category : category;
     if (!override?.append) setLoading(true);
@@ -35,7 +40,9 @@ function ShopsDirectoryContent() {
         apiRequest<PublicShopSummaryDTO[]>(`/api/v1/shops?${params.toString()}`),
         apiRequest<PublicCategoryDTO[]>('/api/v1/categories/shops?limit=50'),
       ]);
-      setShops((prev) => (override?.append ? [...prev, ...shopRes.data] : shopRes.data));
+      setShops((prev) =>
+        override?.append ? [...prev, ...shopRes.data] : shopRes.data
+      );
       setNextCursor(shopRes.page?.hasMore ? shopRes.page.nextCursor : null);
       setCategories(catRes.data);
     } catch (err) {
@@ -63,11 +70,21 @@ function ShopsDirectoryContent() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-      <div>
-        <h1 className="text-2xl font-bold text-ink">Verified Campus Shops</h1>
-        <p className="mt-1 text-sm text-ink-muted">
-          Only active student shops with at least one published listing appear in directory discovery.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4 rounded-[18px] border border-sand bg-surface/65 p-6">
+        <div>
+          <h1 className="font-display text-3xl font-extrabold tracking-tight text-espresso sm:text-4xl">
+            Verified{' '}
+            <span className="font-editorial-serif font-semibold italic text-earthy">
+              Campus Shops
+            </span>
+          </h1>
+          <p className="mt-1.5 text-base text-graphite">
+            Active student-owned storefronts at DIU Ashulia with published products ready for direct inquiry.
+          </p>
+        </div>
+        <span className="rounded-[8px] border border-sand bg-subtle px-3 py-1 font-mono text-xs font-semibold tracking-wider text-earthy uppercase">
+          Archive // Storefronts
+        </span>
       </div>
 
       <form
@@ -75,7 +92,7 @@ function ShopsDirectoryContent() {
           e.preventDefault();
           loadShops();
         }}
-        className="mt-6 flex flex-col gap-3 rounded-xl border border-border bg-white p-4 sm:flex-row"
+        className="glass-sand mt-6 flex flex-col gap-3 rounded-[18px] p-4 sm:flex-row"
       >
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-ink-faint" />
@@ -83,6 +100,7 @@ function ShopsDirectoryContent() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search shops by name or specialty..."
+            aria-label="Search shops"
             className="pl-9"
           />
         </div>
@@ -99,10 +117,12 @@ function ShopsDirectoryContent() {
             </option>
           ))}
         </Select>
-        <Button type="submit">Search Shops</Button>
+        <Button type="submit" variant="primary">
+          Search Shops
+        </Button>
       </form>
 
-      <div className="mt-6">
+      <div className="mt-8">
         {loading ? (
           <LoadingSkeleton rows={3} />
         ) : error ? (
@@ -110,18 +130,27 @@ function ShopsDirectoryContent() {
         ) : shops.length === 0 ? (
           <EmptyState
             title="No discoverable shops matched"
-            description="Empty published shops remain accessible by direct URL, while directory discovery requires at least one published product."
+            description="Only published shops with at least one active listing appear in directory browsing."
           />
         ) : (
           <>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {shops.map((s) => (
-                <ShopCard key={s.id} shop={s} />
+            <div
+              className={`grid grid-cols-1 gap-5 ${
+                shops.length <= 2
+                  ? 'md:grid-cols-2'
+                  : 'sm:grid-cols-2 lg:grid-cols-3'
+              }`}
+            >
+              {shops.map((s, idx) => (
+                <ShopCard key={s.id} shop={s} stepIndex={idx} />
               ))}
             </div>
             {nextCursor && (
-              <div className="mt-6 flex justify-center">
-                <Button variant="secondary" onClick={() => loadShops({ cursor: nextCursor, append: true })}>
+              <div className="mt-8 flex justify-center">
+                <Button
+                  variant="secondary"
+                  onClick={() => loadShops({ cursor: nextCursor, append: true })}
+                >
                   Load more shops
                 </Button>
               </div>
@@ -135,7 +164,13 @@ function ShopsDirectoryContent() {
 
 export default function ShopsDirectoryPage() {
   return (
-    <Suspense fallback={<div className="mx-auto max-w-7xl px-4 py-8"><LoadingSkeleton rows={3} /></div>}>
+    <Suspense
+      fallback={
+        <div className="mx-auto max-w-7xl px-4 py-8">
+          <LoadingSkeleton rows={3} />
+        </div>
+      }
+    >
       <ShopsDirectoryContent />
     </Suspense>
   );

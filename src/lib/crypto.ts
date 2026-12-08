@@ -116,3 +116,77 @@ export function requireValidIfMatchVersion(headerVal: string | null): bigint | n
   }
   return parsed;
 }
+
+function deriveScopedAesKey(purpose: string): Buffer {
+  const secret = getConfig().sessionSecret;
+  return Buffer.from(
+    crypto.hkdfSync('sha256', Buffer.from(secret, 'utf8'), Buffer.from('diu-marketplace-v1', 'utf8'), Buffer.from(purpose, 'utf8'), 32)
+  );
+}
+
+/**
+ * Authenticates & encrypts sensitive short-lived payloads or MFA TOTP secrets via AES-256-GCM.
+ */
+export function sealJsonPayload(purpose: string, payload: Record<string, unknown>, ttlMs: number): string {
+  const key = deriveScopedAesKey(purpose);
+  const iv = crypto.randomBytes(12);
+  const body = JSON.stringify({ ...payload, exp: Date.now() + ttlMs });
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(body, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${ciphertext.toString('base64url')}`;
+}
+
+export function unsealJsonPayload<T extends object>(purpose: string, token: string): (T & { exp: number }) | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const iv = Buffer.from(parts[0]!, 'base64url');
+    const tag = Buffer.from(parts[1]!, 'base64url');
+    const ciphertext = Buffer.from(parts[2]!, 'base64url');
+    if (iv.length !== 12 || tag.length !== 16) return null;
+    const key = deriveScopedAesKey(purpose);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(plain) as T & { exp?: unknown };
+    if (typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
+    return parsed as T & { exp: number };
+  } catch {
+    return null;
+  }
+}
+
+export function encryptTotpSecret(base32Secret: string): string {
+  const cleaned = base32Secret.replace(/=+$/g, '').replace(/\s+/g, '').toUpperCase();
+  const key = deriveScopedAesKey('mfa-totp-secret');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(cleaned, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `totp_enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+}
+
+export function decryptTotpSecret(storedRef: string): string | null {
+  if (!storedRef) return null;
+  if (storedRef.startsWith('totp:')) {
+    return storedRef.slice(5);
+  }
+  if (!storedRef.startsWith('totp_enc:v1:')) {
+    return null;
+  }
+  const parts = storedRef.split(':');
+  if (parts.length !== 5) return null;
+  try {
+    const iv = Buffer.from(parts[2]!, 'hex');
+    const tag = Buffer.from(parts[3]!, 'hex');
+    const ciphertext = Buffer.from(parts[4]!, 'hex');
+    if (iv.length !== 12 || tag.length !== 16) return null;
+    const key = deriveScopedAesKey('mfa-totp-secret');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}

@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Search, SlidersHorizontal } from 'lucide-react';
+import { Search, SlidersHorizontal, X } from 'lucide-react';
 import { apiRequest } from '@/lib/api-client';
 import type { PublicProductSummaryDTO } from '@/lib/dto/allowlists';
 import { ProductCard } from '@/components/marketplace/ProductCard';
@@ -49,7 +49,9 @@ function DiscoverContent() {
         setTags(tgs.data);
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Unable to load filter options.');
+        setError(
+          err instanceof Error ? err.message : 'Unable to load filter options.'
+        );
       });
   }, []);
 
@@ -84,10 +86,16 @@ function DiscoverContent() {
       const res = await apiRequest<PublicProductSummaryDTO[]>(
         `/api/v1/products?${params.toString()}`
       );
-      setProducts((prev) => (override?.append ? [...prev, ...res.data] : res.data));
+      setProducts((prev) =>
+        override?.append ? [...prev, ...res.data] : res.data
+      );
       setNextCursor(res.page?.hasMore ? res.page.nextCursor : null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load marketplace listings.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to load marketplace listings.'
+      );
     } finally {
       setLoading(false);
     }
@@ -116,31 +124,109 @@ function DiscoverContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sp]);
 
+  function pushFilterUrl(next: {
+    q?: string;
+    category?: string;
+    tag?: string;
+    priceMode?: string;
+    sort?: string;
+  }) {
+    const params = new URLSearchParams();
+    const valQ = next.q !== undefined ? next.q : q;
+    const valCat = next.category !== undefined ? next.category : category;
+    const valTag = next.tag !== undefined ? next.tag : tag;
+    const valPrice = next.priceMode !== undefined ? next.priceMode : priceMode;
+    const valSort = next.sort !== undefined ? next.sort : sort;
+    if (valQ.trim()) params.set('q', valQ.trim());
+    if (valCat) params.set('category', valCat);
+    if (valTag) params.set('tag', valTag);
+    if (valPrice) params.set('priceMode', valPrice);
+    if (valSort && valSort !== 'newest') params.set('sort', valSort);
+    const qs = params.toString();
+    router.push(qs ? `/discover?${qs}` : '/discover');
+  }
+
   function applyFilters(e: React.FormEvent) {
     e.preventDefault();
-    const params = new URLSearchParams();
-    if (q.trim()) params.set('q', q.trim());
-    if (category) params.set('category', category);
-    if (tag) params.set('tag', tag);
-    if (priceMode) params.set('priceMode', priceMode);
-    if (sort) params.set('sort', sort);
-    router.push(`/discover?${params.toString()}`);
+    pushFilterUrl({});
   }
+
+  const hasActiveFilter = Boolean(q.trim() || category || tag || priceMode);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+      <div className="flex flex-col justify-between gap-4 rounded-[18px] border border-sand bg-surface/65 p-6 sm:flex-row sm:items-end">
         <div>
-          <h1 className="text-2xl font-bold text-ink">Discover DIU Marketplace</h1>
-          <p className="mt-1 text-sm text-ink-muted">
-            Search published products across verified student shops. Contact sellers directly to inspect on campus.
+          <h1 className="font-display text-3xl font-extrabold tracking-tight text-espresso sm:text-4xl">
+            Discover{' '}
+            <span className="font-editorial-serif font-semibold italic text-earthy">
+              DIU Marketplace
+            </span>
+          </h1>
+          <p className="mt-1.5 text-base text-graphite">
+            Search published listings across verified student shops and arrange campus inspection directly.
           </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="rounded-[8px] border border-sand bg-subtle px-3 py-1 font-mono text-xs font-semibold text-earthy uppercase">
+            01 // Live Index
+          </span>
+          {hasActiveFilter && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => router.push('/discover')}
+            >
+              <X className="h-3.5 w-3.5" />
+              Clear all filters
+            </Button>
+          )}
         </div>
       </div>
 
+      {/* Quick Numbered Category Strip */}
+      {categories.length > 0 && (
+        <div
+          className="mt-5 flex gap-2 overflow-x-auto pb-1"
+          role="navigation"
+          aria-label="Category quick filter"
+        >
+          <button
+            type="button"
+            onClick={() => pushFilterUrl({ category: '' })}
+            className={`shrink-0 cursor-pointer rounded-full border px-3.5 py-1.5 font-mono text-xs font-semibold transition-all ${
+              category === ''
+                ? 'border-roast bg-espresso text-[#FCF9F4] shadow-sm'
+                : 'border-sand bg-surface text-graphite hover:border-roast hover:text-espresso'
+            }`}
+          >
+            All Categories
+          </button>
+          {categories.map((c, idx) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => pushFilterUrl({ category: c.categoryKey })}
+              className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 py-1.5 font-mono text-xs font-semibold transition-all ${
+                category === c.categoryKey
+                  ? 'border-roast bg-earthy text-[#FCF9F4] shadow-sm'
+                  : 'border-sand bg-surface text-graphite hover:border-roast hover:text-espresso'
+              }`}
+            >
+              <span className="opacity-80">
+                {String(idx + 1).padStart(2, '0')}
+              </span>
+              {c.nameEn}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Selective Frosted-Glass Command Filter Dock */}
       <form
         onSubmit={applyFilters}
-        className="mt-6 grid grid-cols-1 gap-3 rounded-xl border border-border bg-white p-4 sm:grid-cols-2 lg:grid-cols-6"
+        className="glass-sand mt-5 grid grid-cols-1 gap-3 rounded-[18px] p-4 sm:grid-cols-2 lg:grid-cols-6"
       >
         <div className="relative lg:col-span-2">
           <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-ink-faint" />
@@ -186,12 +272,16 @@ function DiscoverContent() {
           <option value="PRICE_ON_REQUEST">Price on Request</option>
         </Select>
         <div className="flex gap-2">
-          <Select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort order">
+          <Select
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+            aria-label="Sort order"
+          >
             <option value="newest">Newest</option>
             <option value="price_asc">Price: Low to High</option>
             <option value="price_desc">Price: High to Low</option>
           </Select>
-          <Button type="submit" aria-label="Apply filters">
+          <Button type="submit" variant="primary" aria-label="Apply filters">
             <SlidersHorizontal className="h-4 w-4" />
           </Button>
         </div>
@@ -230,7 +320,7 @@ function DiscoverContent() {
               ))}
             </div>
             {nextCursor && (
-              <div className="mt-6 flex justify-center">
+              <div className="mt-8 flex justify-center">
                 <Button
                   variant="secondary"
                   onClick={() =>
@@ -258,7 +348,13 @@ function DiscoverContent() {
 
 export default function DiscoverPage() {
   return (
-    <Suspense fallback={<div className="mx-auto max-w-7xl px-4 py-8"><LoadingSkeleton rows={4} /></div>}>
+    <Suspense
+      fallback={
+        <div className="mx-auto max-w-7xl px-4 py-8">
+          <LoadingSkeleton rows={4} />
+        </div>
+      }
+    >
       <DiscoverContent />
     </Suspense>
   );

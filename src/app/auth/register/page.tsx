@@ -18,7 +18,10 @@ export default function RegisterPage() {
   const [locale, setLocale] = useState<'en' | 'bn'>('en');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ emailId: string; devVerificationToken?: string } | null>(null);
+  const [result, setResult] = useState<{
+    emailId: string;
+    devVerificationToken?: string;
+  } | null>(null);
   const [confirmToken, setConfirmToken] = useState('');
   const [confirmed, setConfirmed] = useState(false);
 
@@ -51,30 +54,36 @@ export default function RegisterPage() {
     setLoading(true);
     setError(null);
     try {
-      await apiRequest(`/api/v1/me/emails/${result.emailId}/verification/confirm`, {
-        method: 'POST',
-        body: { token: confirmToken },
-      });
+      await apiRequest(
+        `/api/v1/me/emails/${result.emailId}/verification/confirm`,
+        {
+          method: 'POST',
+          body: { token: confirmToken },
+        }
+      );
       setConfirmed(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Email confirmation failed.');
+      setError(
+        err instanceof Error ? err.message : 'Email confirmation failed.'
+      );
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div className="mx-auto max-w-md px-4 py-12">
-      <Card>
-        <CardHeader>
-          <h1 className="flex items-center gap-2 text-xl font-bold text-ink">
-            <UserPlus className="h-5 w-5 text-brand-600" />
-            Create DIU Marketplace Account
-          </h1>
-          <p className="mt-1 text-xs text-ink-muted">
-            Isolated local authentication adapter (external DIU institutional OIDC integration pending).
-          </p>
-        </CardHeader>
+    <div className="aurora-sand-wash px-4 py-12">
+      <div className="mx-auto max-w-md">
+        <Card className="overflow-hidden border-sand">
+          <CardHeader className="aurora-espresso border-b border-roast text-[#FCF9F4]">
+            <h1 className="flex items-center gap-2 font-display text-xl font-bold text-[#FCF9F4]">
+              <UserPlus className="h-5 w-5 text-leather" />
+              Create DIU Marketplace Account
+            </h1>
+            <p className="mt-1 text-xs text-sand/85">
+              Verify your email first, then complete DIU student verification to run or join a shop.
+            </p>
+          </CardHeader>
         <CardBody className="space-y-4">
           {!result ? (
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -100,7 +109,9 @@ export default function RegisterPage() {
                 />
               </div>
               <div>
-                <Label htmlFor="password">Password (minimum 8 characters)</Label>
+                <Label htmlFor="password">
+                  Password (minimum 8 characters)
+                </Label>
                 <Input
                   id="password"
                   type="password"
@@ -110,9 +121,11 @@ export default function RegisterPage() {
                   onChange={(e) => setPassword(e.target.value)}
                 />
               </div>
-              <div className="flex items-center gap-3 text-xs">
-                <span className="font-semibold text-ink">Preferred Language:</span>
-                <label className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-semibold text-ink">
+                  Catalog Language Preference:
+                </span>
+                <label className="flex cursor-pointer items-center gap-1.5">
                   <input
                     type="radio"
                     name="locale"
@@ -121,7 +134,7 @@ export default function RegisterPage() {
                   />
                   English
                 </label>
-                <label className="flex items-center gap-1">
+                <label className="flex cursor-pointer items-center gap-1.5">
                   <input
                     type="radio"
                     name="locale"
@@ -131,15 +144,22 @@ export default function RegisterPage() {
                   বাংলা (Bangla)
                 </label>
               </div>
-              {error && <p className="text-xs font-medium text-red-600">{error}</p>}
-              <Button type="submit" className="w-full" disabled={loading}>
+              {error && (
+                <p className="text-xs font-medium text-red-700">{error}</p>
+              )}
+              <Button
+                type="submit"
+                variant="primary"
+                className="w-full"
+                disabled={loading}
+              >
                 {loading ? 'Creating Account...' : 'Register Account'}
               </Button>
             </form>
           ) : !confirmed ? (
             <form onSubmit={handleConfirmEmail} className="space-y-4">
               <BannerNotice tone="info" title="Step 2: Confirm Email Control">
-                Account created. Confirm your email token below. Note: Email verification proves inbox control only; DIU eligibility is verified separately.
+                Account created. Enter your verification token below. Email verification confirms inbox ownership; DIU student eligibility is checked separately.
               </BannerNotice>
               <div>
                 <Label htmlFor="confirmToken">Verification Token</Label>
@@ -150,33 +170,49 @@ export default function RegisterPage() {
                   onChange={(e) => setConfirmToken(e.target.value)}
                 />
               </div>
-              {error && <p className="text-xs text-red-600">{error}</p>}
-              <Button type="submit" className="w-full" disabled={loading}>
+              {error && <p className="text-xs text-red-700">{error}</p>}
+              <Button
+                type="submit"
+                variant="primary"
+                className="w-full"
+                disabled={loading}
+              >
                 {loading ? 'Confirming...' : 'Confirm Email'}
               </Button>
             </form>
           ) : (
             <div className="space-y-4">
               <BannerNotice tone="success" title="Email Verified">
-                Your email is verified. Proceed to your dashboard to submit or track your DIU student eligibility verification.
+                Your email is confirmed. Continue to your dashboard to submit or track your DIU student eligibility verification.
               </BannerNotice>
-              <Button className="w-full" onClick={() => { router.push('/dashboard/eligibility'); router.refresh(); }}>
+              <Button
+                variant="primary"
+                className="w-full"
+                onClick={() => {
+                  router.push('/dashboard/eligibility');
+                  router.refresh();
+                }}
+              >
                 Continue to Student Eligibility
               </Button>
             </div>
           )}
 
-          <div className="flex items-start gap-2 rounded-lg bg-canvas p-3 text-xs text-ink-muted">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div className="flex items-start gap-2 rounded-[6px] border border-border bg-canvas p-3 text-xs text-ink-muted">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />
             <span>
               Already have an account?{' '}
-              <Link href="/auth/login" className="font-semibold text-brand-600 hover:underline">
+              <Link
+                href="/auth/login"
+                className="font-semibold text-brand-700 hover:underline"
+              >
                 Sign in here
               </Link>
             </span>
           </div>
         </CardBody>
       </Card>
+      </div>
     </div>
   );
 }

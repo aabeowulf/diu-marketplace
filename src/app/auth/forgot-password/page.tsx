@@ -47,29 +47,37 @@ export default function ForgotPasswordPage() {
       });
       setCompleted(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Password update failed.');
+      setError(
+        err instanceof Error ? err.message : 'Password update failed.'
+      );
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div className="mx-auto max-w-md px-4 py-12">
-      <Card>
-        <CardHeader>
-          <h1 className="flex items-center gap-2 text-xl font-bold text-ink">
-            <KeyRound className="h-5 w-5 text-brand-600" />
-            Password Recovery
-          </h1>
-        </CardHeader>
+    <div className="aurora-sand-wash px-4 py-12">
+      <div className="mx-auto max-w-md">
+        <Card className="overflow-hidden border-sand">
+          <CardHeader className="aurora-espresso border-b border-roast text-[#FCF9F4]">
+            <h1 className="flex items-center gap-2 font-display text-xl font-bold text-[#FCF9F4]">
+              <KeyRound className="h-5 w-5 text-leather" />
+              Password Recovery
+            </h1>
+            <p className="mt-1 text-xs text-sand/85">
+              Resetting your password signs out existing sessions across devices.
+            </p>
+          </CardHeader>
         <CardBody className="space-y-4">
           {completed ? (
             <div className="space-y-4">
               <BannerNotice tone="success" title="Password Updated">
                 All prior sessions have been revoked. You can now sign in with your new password.
               </BannerNotice>
-              <Link href="/auth/login">
-                <Button className="w-full">Go to Sign In</Button>
+              <Link href="/auth/login" className="block">
+                <Button variant="primary" className="w-full">
+                  Go to Sign In
+                </Button>
               </Link>
             </div>
           ) : !requested ? (
@@ -84,8 +92,15 @@ export default function ForgotPasswordPage() {
                   onChange={(e) => setEmail(e.target.value)}
                 />
               </div>
-              {error && <p className="text-xs text-red-600">{error}</p>}
-              <Button type="submit" className="w-full" disabled={loading}>
+              {error && (
+                <p className="text-xs font-medium text-red-700">{error}</p>
+              )}
+              <Button
+                type="submit"
+                variant="primary"
+                className="w-full"
+                disabled={loading}
+              >
                 {loading ? 'Sending...' : 'Request Password Reset'}
               </Button>
             </form>
@@ -114,14 +129,22 @@ export default function ForgotPasswordPage() {
                   onChange={(e) => setNewPassword(e.target.value)}
                 />
               </div>
-              {error && <p className="text-xs text-red-600">{error}</p>}
-              <Button type="submit" className="w-full" disabled={loading}>
+              {error && (
+                <p className="text-xs font-medium text-red-700">{error}</p>
+              )}
+              <Button
+                type="submit"
+                variant="primary"
+                className="w-full"
+                disabled={loading}
+              >
                 {loading ? 'Updating...' : 'Update Password'}
               </Button>
             </form>
           )}
         </CardBody>
       </Card>
+      </div>
     </div>
   );
 }

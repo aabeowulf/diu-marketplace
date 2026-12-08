@@ -4,17 +4,20 @@ import { cookies } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, ensurePgliteMigrated } from '../db';
 import {
+  decryptTotpSecret,
+  encryptTotpSecret,
   generateOpaqueToken,
   hashPassword,
   hmacSha256Hex,
+  sealJsonPayload,
   sha256Hex,
+  unsealJsonPayload,
   verifyPassword,
 } from '../crypto';
 import { getConfig } from '../env';
 import { ApiException } from '../errors';
 import { logEvent } from '../logger';
-
-const usedTotpSteps = new Map<string, number>();
+import { claimRedisKeyOnce } from '../integrations/redis-rate-limit';
 
 export function isDiuInstitutionalEmail(email: string): boolean {
   const normalized = email.trim().toLowerCase();
@@ -485,43 +488,147 @@ function decodeBase32Secret(base32: string): Buffer {
   return Buffer.from(out);
 }
 
-function verifyRfc6238Totp(accountId: string, secretRef: string, code: string): boolean {
+function encodeBase32Secret(bytes: Buffer): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += alphabet[(value >>> (bits - 5)) & 0x1f];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    out += alphabet[(value << (5 - bits)) & 0x1f];
+  }
+  return out;
+}
+
+function computeTotpCodeForStep(key: Buffer, step: number): string {
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeBigUInt64BE(BigInt(step));
+  const hmac = crypto.createHmac('sha1', key).update(counterBuf).digest();
+  const dynOffset = hmac[hmac.length - 1]! & 0x0f;
+  const binary =
+    ((hmac[dynOffset]! & 0x7f) << 24) |
+    ((hmac[dynOffset + 1]! & 0xff) << 16) |
+    ((hmac[dynOffset + 2]! & 0xff) << 8) |
+    (hmac[dynOffset + 3]! & 0xff);
+  return (binary % 1_000_000).toString().padStart(6, '0');
+}
+
+/**
+ * Atomic, cross-instance & restart-safe TOTP time-step replay claim.
+ * Uses Redis `SET NX PX` when Redis rate-limit backend is enabled, and falls back
+ * to PostgreSQL unique constraint enforcement (`api_idempotency_record`) otherwise.
+ */
+async function claimTotpStepAtomically(accountId: string, step: number): Promise<boolean> {
+  const cfg = getConfig();
+  if (cfg.rateLimitBackend === 'redis' && cfg.redisUrl) {
+    try {
+      return await claimRedisKeyOnce(`diu:mfa:totp:${accountId}:${step}`, 120_000);
+    } catch {
+      throw new ApiException({
+        status: 503,
+        code: 'INTERNAL_ERROR',
+        message: 'MFA verification backend temporarily unavailable.',
+        retryable: true,
+      });
+    }
+  }
+
+  const db = getDb();
+  const keyHash = sha256Hex(`totp-step:${accountId}:${step}`);
+  try {
+    await db.apiIdempotencyRecord.create({
+      data: {
+        accountId,
+        operationKey: 'MFA_TOTP_STEP',
+        idempotencyKeyHash: keyHash,
+        requestFingerprint: sha256Hex('RFC6238'),
+        resultResourceType: 'AUTH_MFA_STEP',
+        responseStatusCode: 200,
+        expiresAt: new Date(Date.now() + 120_000),
+      },
+    });
+    return true;
+  } catch (err) {
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: string }).code === 'P2002'
+    ) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+async function verifyRfc6238Totp(
+  accountId: string,
+  secretOrEncryptedRef: string,
+  code: string
+): Promise<boolean> {
   if (!/^\d{6}$/.test(code)) return false;
-  const rawBase32 = secretRef.startsWith('totp:') ? secretRef.slice(5) : secretRef;
+  const rawBase32 = decryptTotpSecret(secretOrEncryptedRef);
+  if (!rawBase32) return false;
   const key = decodeBase32Secret(rawBase32);
   if (key.length < 10) return false;
 
-  const nowMs = Date.now();
-  const counterNow = Math.floor(nowMs / 1000 / 30);
+  const counterNow = Math.floor(Date.now() / 1000 / 30);
   for (const offset of [-1, 0, 1]) {
     const step = counterNow + offset;
-    const counterBuf = Buffer.alloc(8);
-    counterBuf.writeBigUInt64BE(BigInt(step));
-    const hmac = crypto.createHmac('sha1', key).update(counterBuf).digest();
-    const dynOffset = hmac[hmac.length - 1]! & 0x0f;
-    const binary =
-      ((hmac[dynOffset]! & 0x7f) << 24) |
-      ((hmac[dynOffset + 1]! & 0xff) << 16) |
-      ((hmac[dynOffset + 2]! & 0xff) << 8) |
-      (hmac[dynOffset + 3]! & 0xff);
-    const otp = (binary % 1_000_000).toString().padStart(6, '0');
+    const otp = computeTotpCodeForStep(key, step);
     if (crypto.timingSafeEqual(Buffer.from(otp), Buffer.from(code))) {
-      const replayKey = `${accountId}:${step}`;
-      const existingExpiry = usedTotpSteps.get(replayKey);
-      if (existingExpiry && existingExpiry > nowMs) {
-        return false;
-      }
-      if (usedTotpSteps.size >= 2000) {
-        for (const [k, exp] of usedTotpSteps.entries()) {
-          if (exp <= nowMs || usedTotpSteps.size >= 2000) usedTotpSteps.delete(k);
-          if (usedTotpSteps.size < 1500) break;
-        }
-      }
-      usedTotpSteps.set(replayKey, nowMs + 120_000);
-      return true;
+      return claimTotpStepAtomically(accountId, step);
     }
   }
   return false;
+}
+
+function normalizeRecoveryCodeInput(raw: string): string {
+  return raw.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+}
+
+function generateRecoveryCodeList(count: number): {
+  plaintextCodes: string[];
+  codeHashes: string[];
+} {
+  const secret = getConfig().sessionSecret;
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const plaintextCodes: string[] = [];
+  const codeHashes: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const bytes = crypto.randomBytes(8);
+    let raw = '';
+    for (let j = 0; j < 8; j++) {
+      raw += alphabet[bytes[j]! % alphabet.length];
+    }
+    const formatted = `${raw.slice(0, 4)}-${raw.slice(4)}`;
+    plaintextCodes.push(formatted);
+    codeHashes.push(hmacSha256Hex(secret, raw));
+  }
+  return { plaintextCodes, codeHashes };
+}
+
+async function consumeRecoveryCode(accountId: string, candidateRaw: string): Promise<boolean> {
+  const normalized = normalizeRecoveryCodeInput(candidateRaw);
+  if (normalized.length < 6) return false;
+  const db = getDb();
+  const targetHash = hmacSha256Hex(getConfig().sessionSecret, normalized);
+  const res = await db.authMfaRecoveryCode.updateMany({
+    where: {
+      accountId,
+      codeHash: targetHash,
+      consumedAt: null,
+    },
+    data: { consumedAt: new Date() },
+  });
+  return res.count > 0;
 }
 
 export async function loginLocalAccount(input: {
@@ -529,6 +636,7 @@ export async function loginLocalAccount(input: {
   password: string;
   clientType?: 'BROWSER' | 'NATIVE';
   totpCode?: string;
+  recoveryCode?: string;
 }) {
   await ensurePgliteMigrated();
   const db = getDb();
@@ -585,11 +693,13 @@ export async function loginLocalAccount(input: {
   const hasAdminRoles = emailRow.account.adminRoleAssignments.length > 0;
   let mfaVerified = false;
   if (emailRow.account.localCredential.mfaEnabled || hasAdminRoles) {
-    if (!input.totpCode || !/^\d{6}$/.test(input.totpCode)) {
+    const hasTotp = Boolean(input.totpCode && /^\d{6}$/.test(input.totpCode));
+    const hasRecovery = Boolean(input.recoveryCode && input.recoveryCode.trim().length >= 6);
+    if (!hasTotp && !hasRecovery) {
       throw new ApiException({
         status: 403,
         code: 'MFA_REQUIRED',
-        message: '6-digit MFA verification code is required for this account.',
+        message: '6-digit MFA verification code or recovery backup code is required for this account.',
       });
     }
     const secretRef = emailRow.account.localCredential.mfaTotpSecretRef;
@@ -601,16 +711,35 @@ export async function loginLocalAccount(input: {
       process.env.NODE_ENV !== 'production' ||
       (process.env.ALLOW_DEV_MFA_STUB === 'true' && isLoopbackApp);
 
-    if (secretRef && secretRef.startsWith('totp:')) {
-      if (!verifyRfc6238Totp(emailRow.accountId, secretRef, input.totpCode)) {
+    if (hasRecovery && input.recoveryCode) {
+      const ok = await consumeRecoveryCode(emailRow.accountId, input.recoveryCode);
+      if (!ok) {
         throw new ApiException({
           status: 403,
           code: 'MFA_REQUIRED',
-          message: 'Invalid 6-digit MFA verification code.',
+          message: 'Invalid or already used MFA recovery code.',
+        });
+      }
+      await db.$transaction(async (tx) => {
+        await appendAuditEvent(tx, {
+          actorType: 'ACCOUNT',
+          actorAccountId: emailRow.accountId,
+          actionKey: 'MFA_RECOVERY_CODE_USED',
+          targetType: 'ACCOUNT',
+          targetId: emailRow.accountId,
+        });
+      });
+      mfaVerified = true;
+    } else if (secretRef && (secretRef.startsWith('totp:') || secretRef.startsWith('totp_enc:v1:'))) {
+      if (!(await verifyRfc6238Totp(emailRow.accountId, secretRef, input.totpCode!))) {
+        throw new ApiException({
+          status: 403,
+          code: 'MFA_REQUIRED',
+          message: 'Invalid or replayed 6-digit MFA verification code.',
         });
       }
       mfaVerified = true;
-    } else if (devStubAllowed) {
+    } else if (devStubAllowed && !secretRef) {
       mfaVerified = true;
     } else {
       throw new ApiException({
@@ -634,4 +763,458 @@ export async function loginLocalAccount(input: {
     displayName: emailRow.account.displayName,
     session,
   };
+}
+
+const TOTP_ENROLL_PURPOSE = 'diu-totp-enroll-v1';
+
+export async function startTotpEnrollment(opts: {
+  accountId: string;
+  currentPassword?: string;
+}) {
+  await ensurePgliteMigrated();
+  const db = getDb();
+  const account = await db.account.findUnique({
+    where: { id: opts.accountId },
+    include: {
+      localCredential: true,
+      emails: { where: { verificationStatus: 'VERIFIED' }, orderBy: { isPrimary: 'desc' }, take: 1 },
+    },
+  });
+  if (!account) {
+    throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Account not found.' });
+  }
+  if (account.localCredential) {
+    if (!opts.currentPassword || !(await verifyPassword(opts.currentPassword, account.localCredential.passwordHash))) {
+      throw new ApiException({
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Current password verification is required to enroll MFA.',
+      });
+    }
+  }
+
+  const secretBase32 = encodeBase32Secret(crypto.randomBytes(20));
+  const labelEmail = account.emails[0]?.emailNormalized ?? account.id;
+  const otpauthUri =
+    `otpauth://totp/DIU%20Marketplace:${encodeURIComponent(labelEmail)}` +
+    `?secret=${secretBase32}&issuer=DIU%20Marketplace&algorithm=SHA1&digits=6&period=30`;
+
+  const ttlMs = 10 * 60 * 1000;
+  const enrollmentToken = sealJsonPayload(
+    TOTP_ENROLL_PURPOSE,
+    { accountId: opts.accountId, secretBase32 },
+    ttlMs
+  );
+
+  return {
+    enrollmentToken,
+    secretBase32,
+    otpauthUri,
+    expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+  };
+}
+
+export async function confirmTotpEnrollment(opts: {
+  accountId: string;
+  sessionId: string;
+  enrollmentToken: string;
+  totpCode: string;
+}) {
+  await ensurePgliteMigrated();
+  const sealed = unsealJsonPayload<{ accountId: string; secretBase32: string }>(
+    TOTP_ENROLL_PURPOSE,
+    opts.enrollmentToken
+  );
+  if (!sealed || sealed.accountId !== opts.accountId || !sealed.secretBase32) {
+    throw new ApiException({
+      status: 400,
+      code: 'VALIDATION_FAILED',
+      message: 'Invalid or expired TOTP enrollment challenge.',
+    });
+  }
+
+  const validCode = await verifyRfc6238Totp(
+    opts.accountId,
+    `totp:${sealed.secretBase32}`,
+    opts.totpCode
+  );
+  if (!validCode) {
+    throw new ApiException({
+      status: 422,
+      code: 'VALIDATION_FAILED',
+      message: 'Verification code does not match authenticator secret or was already used.',
+    });
+  }
+
+  const encryptedRef = encryptTotpSecret(sealed.secretBase32);
+  const { plaintextCodes, codeHashes } = generateRecoveryCodeList(8);
+  const db = getDb();
+
+  await db.$transaction(async (tx) => {
+    const existingCred = await tx.accountLocalCredential.findUnique({
+      where: { accountId: opts.accountId },
+    });
+    if (!existingCred) {
+      throw new ApiException({
+        status: 409,
+        code: 'CONFLICT',
+        message: 'Local MFA credential record does not exist for this account.',
+      });
+    }
+    await tx.accountLocalCredential.update({
+      where: { accountId: opts.accountId },
+      data: { mfaEnabled: true, mfaTotpSecretRef: encryptedRef },
+    });
+    await tx.authMfaRecoveryCode.updateMany({
+      where: { accountId: opts.accountId, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    await tx.authMfaRecoveryCode.createMany({
+      data: codeHashes.map((codeHash) => ({
+        accountId: opts.accountId,
+        codeHash,
+      })),
+    });
+    await tx.authSession.update({
+      where: { id: opts.sessionId },
+      data: { mfaVerifiedAt: new Date(), stepUpAt: new Date() },
+    });
+    await appendAuditEvent(tx, {
+      actorType: 'ACCOUNT',
+      actorAccountId: opts.accountId,
+      actionKey: 'MFA_TOTP_ENROLLED',
+      targetType: 'ACCOUNT',
+      targetId: opts.accountId,
+    });
+  });
+
+  return { mfaEnabled: true, recoveryCodes: plaintextCodes };
+}
+
+export async function disableTotpEnrollment(opts: {
+  accountId: string;
+  currentPassword?: string;
+  totpCode?: string;
+  recoveryCode?: string;
+}) {
+  await ensurePgliteMigrated();
+  const db = getDb();
+  const account = await db.account.findUnique({
+    where: { id: opts.accountId },
+    include: {
+      localCredential: true,
+      adminRoleAssignments: {
+        where: { revokedAt: null, adminRole: { isActive: true } },
+      },
+    },
+  });
+  if (!account?.localCredential) {
+    throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Credential record not found.' });
+  }
+  if (account.adminRoleAssignments.length > 0) {
+    throw new ApiException({
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Privileged admin accounts cannot disable mandatory MFA.',
+    });
+  }
+  if (!opts.currentPassword || !(await verifyPassword(opts.currentPassword, account.localCredential.passwordHash))) {
+    throw new ApiException({
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Current password verification is required.',
+    });
+  }
+
+  let verifiedSecondFactor = false;
+  if (opts.totpCode && account.localCredential.mfaTotpSecretRef) {
+    verifiedSecondFactor = await verifyRfc6238Totp(
+      opts.accountId,
+      account.localCredential.mfaTotpSecretRef,
+      opts.totpCode
+    );
+  } else if (opts.recoveryCode) {
+    verifiedSecondFactor = await consumeRecoveryCode(opts.accountId, opts.recoveryCode);
+  }
+  if (!verifiedSecondFactor) {
+    throw new ApiException({
+      status: 403,
+      code: 'MFA_REQUIRED',
+      message: 'Valid TOTP code or recovery code is required to disable MFA.',
+    });
+  }
+
+  await db.$transaction(async (tx) => {
+    await tx.accountLocalCredential.update({
+      where: { accountId: opts.accountId },
+      data: { mfaEnabled: false, mfaTotpSecretRef: null },
+    });
+    await tx.authMfaRecoveryCode.updateMany({
+      where: { accountId: opts.accountId, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    await appendAuditEvent(tx, {
+      actorType: 'ACCOUNT',
+      actorAccountId: opts.accountId,
+      actionKey: 'MFA_TOTP_DISABLED',
+      targetType: 'ACCOUNT',
+      targetId: opts.accountId,
+    });
+  });
+
+  return { mfaEnabled: false };
+}
+
+export async function adminResetUserMfa(opts: {
+  adminAccountId: string;
+  targetAccountId: string;
+  reason: string;
+}) {
+  await ensurePgliteMigrated();
+  const db = getDb();
+  const target = await db.account.findUnique({
+    where: { id: opts.targetAccountId },
+    include: {
+      localCredential: true,
+      adminRoleAssignments: { where: { revokedAt: null, adminRole: { isActive: true } } },
+    },
+  });
+  if (!target) {
+    throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Target account not found.' });
+  }
+
+  const isTargetAdmin = target.adminRoleAssignments.length > 0;
+  const emergencyCodes = isTargetAdmin ? generateRecoveryCodeList(2) : null;
+
+  await db.$transaction(async (tx) => {
+    if (target.localCredential) {
+      await tx.accountLocalCredential.update({
+        where: { accountId: opts.targetAccountId },
+        data: {
+          mfaEnabled: isTargetAdmin,
+          mfaTotpSecretRef: null,
+        },
+      });
+    }
+    await tx.authMfaRecoveryCode.updateMany({
+      where: { accountId: opts.targetAccountId, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    if (emergencyCodes) {
+      await tx.authMfaRecoveryCode.createMany({
+        data: emergencyCodes.codeHashes.map((codeHash) => ({
+          accountId: opts.targetAccountId,
+          codeHash,
+        })),
+      });
+    }
+    await tx.authSession.updateMany({
+      where: { accountId: opts.targetAccountId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    await appendAuditEvent(tx, {
+      actorType: 'ACCOUNT',
+      actorAccountId: opts.adminAccountId,
+      actionKey: 'ADMIN_MFA_RESET',
+      targetType: 'ACCOUNT',
+      targetId: opts.targetAccountId,
+      reasonCode: 'ADMIN_MFA_RECOVERY',
+      redactedMetadata: { reasonLength: opts.reason.length, isTargetAdmin },
+    });
+  });
+
+  return {
+    accountId: opts.targetAccountId,
+    mfaEnabled: isTargetAdmin,
+    emergencyRecoveryCodes: emergencyCodes?.plaintextCodes ?? [],
+  };
+}
+
+/**
+ * Links or registers an account from a verified OIDC ID Token.
+ * Explicitly NEVER promotes ELIGIBLE status solely from an @diu.edu.bd email claim.
+ */
+export async function authenticateViaOidcIdentity(input: {
+  providerKey?: string;
+  providerSubject: string;
+  email: string;
+  emailVerified: boolean;
+  displayName: string;
+}) {
+  await ensurePgliteMigrated();
+  const db = getDb();
+  const providerKey = input.providerKey ?? 'diu_oidc';
+  const normalizedEmail = input.email.trim().toLowerCase();
+
+  const existingLink = await db.externalIdentityLink.findUnique({
+    where: {
+      providerKey_providerSubject: {
+        providerKey,
+        providerSubject: input.providerSubject,
+      },
+    },
+    include: {
+      account: {
+        include: {
+          adminRoleAssignments: {
+            where: {
+              revokedAt: null,
+              OR: [{ validUntil: null }, { validUntil: { gt: new Date() } }],
+              adminRole: { isActive: true },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  let accountId: string;
+  let displayName: string;
+  let hasAdminRoles = false;
+
+  if (existingLink) {
+    if (existingLink.revokedAt) {
+      throw new ApiException({
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'External identity link has been revoked.',
+      });
+    }
+    if (existingLink.account.accountStatus !== 'ACTIVE') {
+      throw new ApiException({
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Account is not active.',
+      });
+    }
+    accountId = existingLink.accountId;
+    displayName = existingLink.account.displayName;
+    hasAdminRoles = existingLink.account.adminRoleAssignments.length > 0;
+    await db.externalIdentityLink.update({
+      where: { id: existingLink.id },
+      data: { lastUsedAt: new Date() },
+    });
+  } else {
+    if (!normalizedEmail) {
+      throw new ApiException({
+        status: 401,
+        code: 'AUTH_REQUIRED',
+        message: 'Verified email claim is required from OIDC provider.',
+      });
+    }
+    const existingEmail = await db.accountEmail.findUnique({
+      where: { emailNormalized: normalizedEmail },
+      include: {
+        account: {
+          include: {
+            adminRoleAssignments: {
+              where: {
+                revokedAt: null,
+                OR: [{ validUntil: null }, { validUntil: { gt: new Date() } }],
+                adminRole: { isActive: true },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (existingEmail) {
+      // Security: prevent pre-hijacking via unverified email match
+      if (!input.emailVerified || existingEmail.verificationStatus !== 'VERIFIED') {
+        throw new ApiException({
+          status: 409,
+          code: 'CONFLICT',
+          message: 'Account email must be verified on both local account and OIDC provider before linking.',
+        });
+      }
+      if (existingEmail.account.accountStatus !== 'ACTIVE') {
+        throw new ApiException({
+          status: 403,
+          code: 'FORBIDDEN',
+          message: 'Account is not active.',
+        });
+      }
+      await db.$transaction(async (tx) => {
+        await tx.externalIdentityLink.create({
+          data: {
+            accountId: existingEmail.accountId,
+            providerKey,
+            providerSubject: input.providerSubject,
+            lastUsedAt: new Date(),
+          },
+        });
+        await appendAuditEvent(tx, {
+          actorType: 'ACCOUNT',
+          actorAccountId: existingEmail.accountId,
+          actionKey: 'EXTERNAL_IDENTITY_LINKED',
+          targetType: 'ACCOUNT',
+          targetId: existingEmail.accountId,
+          redactedMetadata: { providerKey },
+        });
+      });
+      accountId = existingEmail.accountId;
+      displayName = existingEmail.account.displayName;
+      hasAdminRoles = existingEmail.account.adminRoleAssignments.length > 0;
+    } else {
+      const created = await db.$transaction(async (tx) => {
+        const account = await tx.account.create({
+          data: {
+            displayName: input.displayName.slice(0, 120) || 'DIU Student',
+            preferredLocale: 'en',
+          },
+        });
+        await tx.accountEmail.create({
+          data: {
+            accountId: account.id,
+            emailOriginal: normalizedEmail,
+            emailNormalized: normalizedEmail,
+            verificationStatus: input.emailVerified ? 'VERIFIED' : 'PENDING',
+            isPrimary: input.emailVerified,
+            verifiedAt: input.emailVerified ? new Date() : null,
+          },
+        });
+        await tx.externalIdentityLink.create({
+          data: {
+            accountId: account.id,
+            providerKey,
+            providerSubject: input.providerSubject,
+            lastUsedAt: new Date(),
+          },
+        });
+        // Institutional OIDC domain claim alone never auto-grants ELIGIBLE;
+        // opens a SUBMITTED verification case under AUTHORIZED_INTEGRATION for check/decision.
+        await tx.eligibilityCase.create({
+          data: {
+            accountId: account.id,
+            caseStatus: 'SUBMITTED',
+            isCurrent: true,
+            verificationRoute: 'AUTHORIZED_INTEGRATION',
+            sourceReference: providerKey,
+          },
+        });
+        await appendAuditEvent(tx, {
+          actorType: 'ACCOUNT',
+          actorAccountId: account.id,
+          actionKey: 'ACCOUNT_REGISTERED_OIDC',
+          targetType: 'ACCOUNT',
+          targetId: account.id,
+          redactedMetadata: { providerKey },
+        });
+        return account;
+      });
+      accountId = created.id;
+      displayName = created.displayName;
+    }
+  }
+
+  // Admin accounts still require TOTP/MFA step-up separately before accessing /api/v1/admin/*
+  const session = await createSessionForAccount({
+    accountId,
+    clientType: 'BROWSER',
+    mfaVerified: false,
+    stepUp: false,
+  });
+
+  return { accountId, displayName, hasAdminRoles, session };
 }

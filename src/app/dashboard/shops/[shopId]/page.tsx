@@ -113,16 +113,16 @@ export default function ManageShopPage() {
         <ErrorState message={error ?? 'Shop not found.'} onRetry={loadAll} />
       ) : (
         <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-white p-3">
+          <div className="glass-sand flex flex-wrap items-center justify-between gap-3 rounded-[16px] p-2.5">
             <div className="flex flex-wrap gap-1.5">
               {tabs.map((t) => (
                 <button
                   key={t.key}
                   type="button"
                   onClick={() => setTab(t.key)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`cursor-pointer rounded-[10px] px-3 py-1.5 text-xs font-semibold transition-colors ${
                     tab === t.key
-                      ? 'bg-brand-600 text-white'
+                      ? 'border border-roast bg-espresso text-[#F6F1EA]'
                       : 'text-ink-muted hover:bg-subtle hover:text-ink'
                   }`}
                 >
@@ -131,7 +131,7 @@ export default function ManageShopPage() {
               ))}
             </div>
             <div className="flex items-center gap-2">
-              <Badge tone="neutral">{shop.slug}</Badge>
+              <Badge tone="neutral">@{shop.slug}</Badge>
               {shop.shopStatus === 'PUBLISHED' && (
                 <Link href={`/shops/${shop.slug}`}>
                   <Button size="sm" variant="secondary">View Storefront</Button>

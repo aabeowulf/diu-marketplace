@@ -8,7 +8,7 @@ export function LoadingSkeleton({ rows = 3 }: { rows?: number }) {
       {Array.from({ length: rows }).map((_, i) => (
         <div
           key={i}
-          className="h-20 w-full animate-pulse rounded-xl border border-border bg-subtle"
+          className="h-20 w-full animate-pulse rounded-[14px] border border-sand bg-subtle"
         />
       ))}
     </div>
@@ -27,13 +27,13 @@ export function EmptyState({
   return (
     <div
       role="status"
-      className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-white px-6 py-12 text-center"
+      className="flex flex-col items-center justify-center rounded-[16px] border border-dashed border-sand bg-surface px-6 py-12 text-center"
     >
-      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-subtle text-ink-faint">
+      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-[10px] border border-sand bg-canvas text-earthy">
         <Inbox className="h-5 w-5" />
       </div>
-      <h3 className="text-sm font-semibold text-ink">{title}</h3>
-      <p className="mt-1 max-w-md text-sm text-ink-muted">{description}</p>
+      <h3 className="font-display text-base font-bold text-espresso">{title}</h3>
+      <p className="mt-1 max-w-md text-sm text-graphite">{description}</p>
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
@@ -49,13 +49,13 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="flex flex-col items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 sm:flex-row sm:items-center"
+      className="flex flex-col items-start justify-between gap-3 rounded-[14px] border border-red-300 bg-red-50 p-4 sm:flex-row sm:items-center"
     >
       <div className="flex items-start gap-3">
-        <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+        <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-800" />
         <div>
-          <p className="text-sm font-semibold text-red-900">Something went wrong</p>
-          <p className="text-sm text-red-700">{message}</p>
+          <p className="text-sm font-semibold text-red-950">Unable to load data</p>
+          <p className="text-sm text-red-900">{message}</p>
         </div>
       </div>
       {onRetry && (
@@ -78,15 +78,15 @@ export function BannerNotice({
   children: React.ReactNode;
 }) {
   const styles = {
-    info: 'border-sky-200 bg-sky-50 text-sky-900',
-    warning: 'border-amber-200 bg-amber-50 text-amber-900',
-    success: 'border-emerald-200 bg-emerald-50 text-emerald-900',
-    danger: 'border-red-200 bg-red-50 text-red-900',
+    info: 'border-sand bg-subtle text-espresso',
+    warning: 'border-amber-300 bg-amber-50 text-amber-950',
+    success: 'border-emerald-300 bg-emerald-50 text-emerald-950',
+    danger: 'border-red-300 bg-red-50 text-red-950',
   };
   return (
-    <div className={`rounded-xl border px-4 py-3 text-sm ${styles[tone]}`}>
+    <div className={`rounded-[14px] border px-4 py-3 text-sm ${styles[tone]}`}>
       <p className="font-semibold">{title}</p>
-      <div className="mt-0.5 opacity-90">{children}</div>
+      <div className="mt-0.5 opacity-95">{children}</div>
     </div>
   );
 }

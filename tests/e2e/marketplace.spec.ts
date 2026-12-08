@@ -12,7 +12,7 @@ test.describe('DIU Marketplace Public & Authenticated Browser Journeys', () => {
     });
 
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: /Find What You Need at DIU Marketplace/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Find What You Need at .*Marketplace/i })).toBeVisible();
     await expect(page.getByAltText('Daffodil International University Campus')).toBeVisible();
     await expect(page.getByText('Verified', { exact: true })).toBeVisible();
     await expect(page.getByText('Direct Contact', { exact: true }).first()).toBeVisible();
@@ -76,9 +76,57 @@ test.describe('DIU Marketplace Public & Authenticated Browser Journeys', () => {
     await expect(page.getByRole('heading', { name: /Verified Campus Shops/i })).toBeVisible();
     await expect(page.getByText('DIU Tech Corner').first()).toBeVisible({ timeout: 15_000 });
 
-    const navSearch = page.getByLabel('Search marketplace');
+    const navSearch = page.getByLabel('Search marketplace', { exact: true });
     await navSearch.fill('Keychron');
     await navSearch.press('Enter');
+    await expect(page).toHaveURL(/\/discover\?q=Keychron/);
+    await expect(page.getByText(/Keychron K2/i).first()).toBeVisible({ timeout: 15_000 });
+  });
+
+  test('responsive desktop, tablet, and mobile viewports, keyboard Ctrl+K command palette, self-hosted fonts, /categories, and copy hygiene pass cleanly', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await page.evaluate(() => document.fonts.ready);
+    const desktopOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth
+    );
+    expect(desktopOverflow).toBe(false);
+
+    // Keyboard navigation & Ctrl+K frosted command search overlay
+    await page.keyboard.press('Control+k');
+    const commandDialog = page.getByRole('dialog', { name: /Quick command catalog search/i });
+    await expect(commandDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(commandDialog).toBeHidden();
+
+    // Tablet 768x1024 responsive check + zero horizontal overflow
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const tabletOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth
+    );
+    expect(tabletOverflow).toBe(false);
+
+    // Categories & Footer contain no internal spec jargon
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/categories');
+    await expect(page.getByRole('heading', { name: /Categories & Discovery Tags/i })).toBeVisible();
+    const categoriesText = await page.locator('main').innerText();
+    expect(categoriesText).not.toMatch(/D-16|D-17|D-18|T19|OpenAPI/);
+    const footerText = await page.locator('footer').innerText();
+    expect(footerText).not.toMatch(/D-16|D-17|D-18|OpenAPI/);
+
+    // Mobile 390x844 responsive check + mobile search bar + zero horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth
+    );
+    expect(mobileOverflow).toBe(false);
+
+    const mobileSearch = page.getByLabel('Mobile catalog search');
+    await expect(mobileSearch).toBeVisible();
+    await mobileSearch.fill('Keychron');
+    await mobileSearch.press('Enter');
     await expect(page).toHaveURL(/\/discover\?q=Keychron/);
     await expect(page.getByText(/Keychron K2/i).first()).toBeVisible({ timeout: 15_000 });
   });

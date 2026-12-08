@@ -7,7 +7,10 @@ import { enqueueOutboxEvent } from '../outbox/worker';
 import { appendAuditEvent } from '../../lib/auth/session';
 import { getPrivateObject, putPrivateObject } from '../../lib/integrations/storage';
 import { scanBufferWithClamAv } from '../../lib/integrations/clamav';
-import { processAndStripImageMetadata } from '../../lib/integrations/image-processor';
+import {
+  extractImageDimensions,
+  generateSanitizedDerivatives,
+} from '../../lib/integrations/image-processor';
 
 /**
  * WF-04 — Fail-Closed Media Safety Pipeline
@@ -75,7 +78,8 @@ export function detectImageSignature(buf: Buffer): {
 
   // JPEG: FF D8 FF
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return { mime: 'image/jpeg', width: 800, height: 600 };
+    const dims = extractImageDimensions(buf, 'image/jpeg');
+    return { mime: 'image/jpeg', width: dims.width, height: dims.height };
   }
 
   // WebP: RIFF....WEBP
@@ -83,7 +87,8 @@ export function detectImageSignature(buf: Buffer): {
     buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buf.subarray(8, 12).toString('ascii') === 'WEBP'
   ) {
-    return { mime: 'image/webp', width: 800, height: 600 };
+    const dims = extractImageDimensions(buf, 'image/webp');
+    return { mime: 'image/webp', width: dims.width, height: dims.height };
   }
 
   return { mime: null };
@@ -326,10 +331,10 @@ export async function runMediaSafetyPipeline(opts: {
     });
   }
 
-  // Stage 3: Strip EXIF/ancillary metadata & produce approved private derivative objects
-  let sanitized;
+  // Stage 3: Strip EXIF/ancillary metadata, validate bounds, resize & re-encode CARD + THUMBNAIL derivatives
+  let derivatives;
   try {
-    sanitized = processAndStripImageMetadata(fileBytes, detected.mime);
+    derivatives = await generateSanitizedDerivatives(fileBytes, detected.mime);
   } catch {
     await db.$transaction(async (tx) => {
       await tx.mediaAsset.update({
@@ -356,18 +361,17 @@ export async function runMediaSafetyPipeline(opts: {
     throw new ApiException({
       status: 422,
       code: 'MEDIA_REJECTED',
-      message: 'Uploaded image container could not be safely sanitized.',
+      message: 'Uploaded image container failed sanitization or exceeded safe dimension limits.',
     });
   }
   const ext = detected.mime === 'image/png' ? 'png' : detected.mime === 'image/webp' ? 'webp' : 'jpg';
   const shopDir = asset.shopId ?? 'general';
   const cardKey = `approved/${shopDir}/${asset.id}_card.${ext}`;
   const thumbKey = `approved/${shopDir}/${asset.id}_thumb.${ext}`;
-  await putPrivateObject('approved', cardKey, sanitized.bytes, detected.mime);
-  await putPrivateObject('approved', thumbKey, sanitized.bytes, detected.mime);
-  const derivativeLen = sanitized.bytes.length;
-  const finalWidth = sanitized.width ?? detected.width ?? 800;
-  const finalHeight = sanitized.height ?? detected.height ?? 600;
+  await putPrivateObject('approved', cardKey, derivatives.card.bytes, derivatives.card.mime);
+  await putPrivateObject('approved', thumbKey, derivatives.thumb.bytes, derivatives.thumb.mime);
+  const finalWidth = derivatives.card.width;
+  const finalHeight = derivatives.card.height;
 
   const updated = await db.$transaction(async (tx) => {
     await tx.mediaProcessingJob.create({
@@ -387,19 +391,19 @@ export async function runMediaSafetyPipeline(opts: {
           mediaAssetId: asset.id,
           derivativeKind: 'CARD',
           storageObjectKey: cardKey,
-          mimeType: detected.mime!,
-          fileSizeBytes: BigInt(derivativeLen),
-          widthPx: finalWidth,
-          heightPx: finalHeight,
+          mimeType: derivatives.card.mime,
+          fileSizeBytes: BigInt(derivatives.card.bytes.length),
+          widthPx: derivatives.card.width,
+          heightPx: derivatives.card.height,
         },
         {
           mediaAssetId: asset.id,
           derivativeKind: 'THUMBNAIL',
           storageObjectKey: thumbKey,
-          mimeType: detected.mime!,
-          fileSizeBytes: BigInt(derivativeLen),
-          widthPx: Math.min(finalWidth, 400),
-          heightPx: Math.min(finalHeight, 300),
+          mimeType: derivatives.thumb.mime,
+          fileSizeBytes: BigInt(derivatives.thumb.bytes.length),
+          widthPx: derivatives.thumb.width,
+          heightPx: derivatives.thumb.height,
         },
       ],
     });
@@ -415,7 +419,7 @@ export async function runMediaSafetyPipeline(opts: {
       where: { id: asset.id },
       data: {
         detectedMimeType: detected.mime,
-        fileSizeBytes: BigInt(derivativeLen),
+        fileSizeBytes: BigInt(derivatives.card.bytes.length),
         sha256Checksum: actualHash,
         widthPx: finalWidth,
         heightPx: finalHeight,
