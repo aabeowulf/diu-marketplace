@@ -1,9 +1,9 @@
 # DIU Marketplace — Independent Release Readiness Audit Report
 
-**Audit Date:** 2026-12-07 (Final Pre-Staging Security & Media Review)  
+**Audit Date:** 2026-12-08 (Live Linux Staging Acceptance — CI Run `#47997020189`)  
 **Target Release Candidate:** DIU Marketplace v1.0.0 (`Retro-Futurist Editorial Marketplace` UI Transformation)  
-**Audit Scope:** Full implementation and verification of OIDC login/callback, bounded JWKS caching + key rotation + one-time tx consumption + strict `azp`/`nbf`/`iat` validation, self-service AES-256-GCM TOTP enrollment & recovery & atomic Redis/PostgreSQL replay protection (including concurrent recovery & fail-closed Redis checks), pure-Node/WASM PNG/JPEG/`@jsquash/webp` pixel resizing & bomb bounds, pinned staging compose tags & mandatory staging ClamAV, and Phase 6 regression/E2E/CSP/env validation.  
-**Governance Rules:** Zero UI redesigns, zero OpenAPI DTO/auth boundary weakening, zero destructive DB resets, and **no production deployment** were performed.
+**Audit Scope:** Full live containerized staging verification on authorized GitHub Actions `ubuntu-latest` Linux Docker runner (`staging/live-acceptance` @ `4394da9`, Run `#47997020189`), covering all 5 `docker-compose.staging.yml` containers (`PostgreSQL 16.16`, `Redis 7.4.12`, `SeaweedFS 4.56 S3`, `Mailpit v1.34.1`, `ClamAV 1.5.5`), Prisma migrations `0001..0004`, synthetic seed, `STAGING_SERVICES_LIVE=true` (`5/5`), live Redis TOTP/MFA replay + WebP/ClamAV/S3 + mocked OIDC callback replay (`16/16`), plus full Playwright/security/build CI gates (`G1/G2`, `G3`, `G4`).  
+**Governance Rules:** Zero UI redesigns, zero OpenAPI DTO/auth boundary weakening, zero destructive DB resets on pre-existing data, and **no production deployment** were performed.
 
 ---
 
@@ -11,13 +11,12 @@
 
 | Gate | Status | Summary |
 | :--- | :--- | :--- |
-| **Application Code & UI Transformation** | **PASSED** | All `54` Next.js app/API routes compile (`tsc --noEmit`, `eslint`, `build`, `build:worker`), **`32/32`** local unit/API/adapter/PGlite integration tests pass (`1` live-Docker suite skipped locally), **`6/6`** Playwright E2E journeys pass (`38.5s`), `0` prod npm vulnerabilities (`npm audit --omit=dev --omit=optional`). |
-| **OIDC Authentication & Security Hardening** | **PASSED** (Code & Tests) / **NOT TESTED** (Live SSO) | `GET /api/v1/auth/oidc/login` and `/callback` wired with AES-256-GCM tx cookie, atomic single-use `consumeOidcTransactionOnce()` callback consumption, PKCE S256, bounded JWKS TTL cache + automatic one-time unknown-`kid` key-rotation refresh, RS256/PS256/ES256 verification, strict `iss`/`aud`/`azp`/`nonce`/`exp`/`nbf`/`iat` validation, verified-email linking guard, and non-auto-`ELIGIBLE` rule; fails closed (`503`) when disabled. Live DIU SSO endpoints unprovisioned (`BLOCKED`). |
-| **TOTP Enrollment & Replay Protection** | **PASSED** | Self-service enrollment (`/api/v1/me/mfa/totp/*` + `/dashboard/profile` & recovery login UI), AES-256-GCM `totp_enc:v1:` DB storage, 8 single-use recovery codes (verified under concurrent `Promise.all`), admin step-up reset (`/api/v1/admin/accounts/[accountId]/mfa/reset`), and atomic Redis `SET NX PX` / DB unique replay lock pass concurrent & fail-closed `503` Redis-outage tests. |
-| **Media Pipeline & Resizing (PNG/JPEG/WebP)** | **PASSED** (Local/Protocol) / **BLOCKED** (Live ClamAV/S3) | Pure-Node PNG (`node:zlib`), `jpeg-js` JPEG, and WASM `@jsquash/webp` WebP proportional downscaling (`CARD <= 1200px`, `THUMBNAIL <= 400px`) with local WASM loading (`--omit=optional --ignore-scripts` compatible), `4096px`/`16MP` bomb bounds (pre-decode & post-decode), EXIF/XMP/tEXt stripping, and ClamAV `zINSTREAM` fail-closed tests pass cleanly. Zero unresized WebP passthroughs remain. |
-| **Accessibility, Contrast & Prod CSP** | **PASSED** | `18`-route multi-viewport Playwright audit recorded `totalUnInp: 0`, `totalLowC: 0`, `totalOvf: 0`, `totalAlt: 0`, `totalBrk: 0`, `totalUnBtn: 0`; live `next start` enforces strict `default-src 'self'` CSP without dev `localhost:8400` leak. |
-| **Docker Live Infrastructure (`Phase 5`)** | **BLOCKED** | Docker Desktop Linux Engine offline locally (`wsl -l -v` `docker-desktop: Stopped`, pipes unreachable); `STAGING_SERVICES_LIVE=true` failed (`0/5`, `ECONNREFUSED` on `5432`/`6379`/`1025`/`9000`/`3310`). |
-| **Staging Acceptance Decision** | **BLOCKED ON LOCAL HOST** | All Phase 1–4 & Phase 6 code, security, media, build, and PGlite regression gates **PASSED**; **Staging Acceptance remains BLOCKED** until executed on a host/CI runner with live Linux Docker containers (`STAGING_SERVICES_LIVE=true` passing `5/5`). **NO-GO FOR PRODUCTION.** |
+| **Application Code & UI Transformation** | **PASSED** | `G1/G2` (`4m58s`) & local `typecheck`, `lint`, `build` (`54/54` routes), `build:worker`, `32/32` PGlite/adapter/domain tests, **`6/6`** Playwright E2E (`23.4s` locally post-hero update & full CI E2E in `G3`), `0` prod npm vulnerabilities (`npm audit --omit=dev --omit=optional`). |
+| **Live 5-Service Docker Staging Stack (`G4`)** | **PASSED** (`ubuntu-latest` Runner) | Run `#47997020189` (`2m15s`) booted `postgres:16.16-alpine`, `redis:7.4.12-alpine`, `chrislusf/seaweedfs:4.56`, `axllent/mailpit:v1.34.1`, and `clamav/clamav:1.5.5`; all 5 containers reported `healthy` (`compose-ps.txt`). Dedicated `diu_marketplace_staging` DB verified before applying `0001..0004` + seed. |
+| **Live External Integration Tests (`STAGING_SERVICES_LIVE=true`)** | **PASSED** (`5/5`) | Verified live PostgreSQL 16 + seeded catalog, live Redis 7 distributed rate limit, live Mailpit SMTP (`1025` -> `8025`), live SeaweedFS S3 SigV4 quarantine/strip/approved/delete roundtrip (`9000`), and live ClamAV `zINSTREAM` clean PNG + EICAR rejection (`3310`). |
+| **TOTP, Redis MFA Replay & ClamAV/WebP Workflows (`G3` + `G4`)** | **PASSED** (`16/16`) | Executed `adapters.test.ts` (`12/12`) & `workflows-api.test.ts` (`4/4`) against live PostgreSQL 16 + Redis 7 + SeaweedFS S3 + ClamAV (`live-workflows-and-adapters.log`), verifying AES-256-GCM TOTP secrets, concurrent recovery codes, Redis MFA replay blocking, WebP/JPEG/PNG resizing + ClamAV scanning, and `G3` container worker + HTTPS cookie/fail-closed checks. |
+| **OIDC Authentication & Institutional SSO** | **PASSED** (Code & Crypto) / **NOT TESTED** (Live DIU IdP) | PKCE S256, bounded JWKS cache + key rotation refresh, strict `azp`/`iss`/`aud`/`nonce`/`exp`/`nbf`/`iat`, atomic `consumeOidcTransactionOnce()`, verified-email hijack guard (`409`), and fail-closed `503` pass tests; live `sso.diu.edu.bd` credentials remain unprovisioned externally. |
+| **Containerized Staging Acceptance Decision** | **PASSED** (CI Containers) / **BLOCKED** (Live Institutional OIDC & Prod Cutover) | All 5 containerized staging services & live integration tests **PASSED** on authorized Linux Docker CI (`ubuntu-latest` Run `#47997020189`). Live DIU institutional OIDC, authenticated external TLS SMTP relay, and persistent production cloud infrastructure remain unprovisioned (**NO-GO FOR PRODUCTION**). |
 
 ---
 
@@ -70,14 +69,14 @@ Every check below reflects **actual post-edit tool execution outputs**:
 | **`npx prisma validate`** | **PASSED** | `The schema at prisma\schema.prisma is valid` (run with `DATABASE_URL`). |
 | **`npm audit --omit=dev --omit=optional`** | **PASSED** | `found 0 vulnerabilities`. |
 | **`npm test`** (`tests/unit/*.test.ts tests/integration/*.test.ts`) | **PASSED** (1 suite skipped) | **32 passed, 0 failed** across `4` active local suites (Adapters, PGlite Schema/Constraints/Seed, End-to-End API Workflows & 10-step Lifecycle, Domain Security & OpenAPI 89-op parity). `Live Docker Staging External Services` suite was **SKIPPED** (`STAGING_SERVICES_LIVE` unset). |
-| **`STAGING_SERVICES_LIVE=true npx tsx --test tests/integration/staging-services.test.ts`** | **BLOCKED / FAILED** | **0 passed, 5 failed** (`Database not reachable: 127.0.0.1:5432`, `ECONNREFUSED 127.0.0.1:6379`, `1025`, `9000`, `3310`) because Docker Desktop Linux Engine (`//./pipe/dockerDesktopLinuxEngine`) is not running on this workstation. |
-| **`npm run build`** | **PASSED** | Next.js `16.5.0` compiled and statically generated **54/54 routes** cleanly. |
-| **`npm run build:worker`** | **PASSED** | `tsc -p tsconfig.worker.json` exited `0`. |
-| **`npm run test:e2e`** | **PASSED** | **6 passed (`38.5s`)** in Playwright Chromium against built `npm run start` (`USE_PGLITE=true`, `ALLOW_DEV_MFA_STUB=true`). |
+| **`STAGING_SERVICES_LIVE=true npx tsx --test tests/integration/staging-services.test.ts`** | **PASSED** (Linux CI) / **BLOCKED** (Local Host) | **`5` passed, `0` failed** in Run `#47997020189` (`ubuntu-latest`) against live `postgres:16.16-alpine`, `redis:7.4.12-alpine`, `chrislusf/seaweedfs:4.56`, `axllent/mailpit:v1.34.1`, and `clamav/clamav:1.5.5` (`30.85s` total). Local Windows host remains **BLOCKED** (Docker Desktop Linux Engine offline). |
+| **`npm run build`** | **PASSED** | Next.js `16.5.0` compiled and statically generated **54/54 routes** cleanly (`23.4s` E2E against `npm run start` post-hero update; `G1/G2` & `G3` green on Linux CI). |
+| **`npm run build:worker`** | **PASSED** | `tsc -p tsconfig.worker.json` exited `0`; live worker executed inside `runner` container in CI `G3`. |
+| **`npm run test:e2e`** | **PASSED** | **6 passed (`23.4s`)** locally against `npm run start` (`USE_PGLITE=true`, `ALLOW_DEV_MFA_STUB=true`) and **PASSED** in CI `G3` against live `runner` + PostgreSQL 16 + Redis 7 containers. |
 | **18-Route Multi-Viewport Playwright Audit (Post-Fix)** | **PASSED** | `18` routes tested across desktop (`1440x900`), tablet (`768x1024`), mobile (`390x844`): `totalOvf: 0`, `totalBrk: 0`, `totalAlt: 0`, `totalUnBtn: 0`, `totalUnInp: 0`, `totalLowC: 0`, `pageErrors: 0`, expected `403` only on admin pre-MFA login step 1. |
 | **Production Env Validation (`npm run verify:prod-env`)** | **PASSED** | Missing `SESSION_SECRET`/`CSRF_SECRET` cleanly emits structured JSON `errors[]` (`exit 1`); `.env.production.example` reports zero missing Redis/S3 keys (only placeholder checks); valid synthetic prod config returns `{"valid":true,"errors":[]}`. |
 | **Live Production CSP Headers (`next start`)** | **PASSED** | `NODE_ENV=production` `/` returns `200` with strict `default-src 'self'` CSP omitting dev-only `http://localhost:8400`, plus `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `X-Powered-By: null`. |
-| **Live PostgreSQL 16 Container Run** | **NOT TESTED** | Local daemon unavailable (`127.0.0.1:5432` closed); validated schema & SQL CHECK/constraint parity using PGlite (`engine: 'pglite'`). |
+| **Live PostgreSQL 16 Container Run (`G3` + `G4`)** | **PASSED** (Linux CI) | Migrations `0001..0004` + idempotent `prisma/seed.ts` + `postgres-staging.test.ts` + `workflows-api.test.ts` (`16/16` live adapter/workflow tests) passed against `postgres:16.16-alpine` on `ubuntu-latest` (`G3` `4m33s`, `G4` `2m15s`). |
 
 ---
 
@@ -130,14 +129,13 @@ Every check below reflects **actual post-edit tool execution outputs**:
 
 ## 6. Unverified Requirements & Staging Blockers
 
-### Unverified / Skipped / Blocked Items
-1. **Docker-Backed External Services Suite (`tests/integration/staging-services.test.ts`):** **BLOCKED** on current workstation (`Docker Desktop` pipe offline; no live PostgreSQL 16, Redis 7, SeaweedFS S3, Mailpit, or ClamAV reachable).
-2. **Real PostgreSQL 16 Migration + Seed + Pool Execution (`USE_PGLITE=false`):** **NOT TESTED** live against Postgres 16 in this audit session (tested only schema validation + PGlite compatibility).
-3. **Production OIDC SSO (`sso.diu.edu.bd`), Authenticated SMTP/SES TLS Relay, Cloud S3/R2 IAM & Live Hardware TOTP Admin Enrollment:** **NOT TESTED** against external live providers (external institutional/cloud dependencies remain unprovisioned as documented in [KNOWN_LIMITATIONS.md](file:///F:/Projects/DIU%20Marketplace/KNOWN_LIMITATIONS.md)).
+### Unverified / Remaining External Dependencies
+1. **Local Windows Workstation Docker Engine:** **BLOCKED** locally (`docker-desktop: Stopped`, no local Linux Docker daemon). Containerized execution was instead verified on the authorized GitHub Actions `ubuntu-latest` Linux Docker runner (Run `#47997020189`).
+2. **Production OIDC SSO (`sso.diu.edu.bd`), Authenticated SMTP/SES TLS Relay, Cloud S3/R2 IAM & Live Hardware TOTP Admin Enrollment:** **NOT TESTED** against external live institutional/cloud endpoints (credentials and external hosts remain unprovisioned as documented in [KNOWN_LIMITATIONS.md](file:///F:/Projects/DIU%20Marketplace/KNOWN_LIMITATIONS.md)).
 
-### Staging Blockers
-- **Zero code blockers** prevent staging promotion once a host/CI runner with Linux Docker containers (`postgres`, `redis`, `s3`, `mailpit`, `clamav`) is active.
-- **Action Required Before Staging Sign-Off:** Run `docker compose -f docker-compose.staging.yml --profile clamav up -d`, `npx prisma migrate deploy`, `npx tsx prisma/seed.ts`, and execute `STAGING_SERVICES_LIVE=true npx tsx --test tests/integration/staging-services.test.ts` until `5/5` pass.
+### Remaining External Requirements Before Shared Staging / Production Cutover
+- **Zero containerized staging code or Docker Compose blockers remain** — CI Run `#47997020189` proved all 5 staging containers, migrations `0001..0004`, seed, `5/5` live external integration tests, and `16/16` live Postgres/Redis/S3/ClamAV workflow/adapter tests pass cleanly.
+- **External Provisioning Still Required:** Provision real DIU institutional OIDC client credentials (`DIU_OIDC_ENABLED=true`, `DIU_OIDC_ISSUER`, `DIU_OIDC_CLIENT_ID`, `DIU_OIDC_CLIENT_SECRET`), authenticated TLS SMTP relay (`587`/`465` STARTTLS/SMTPS), cloud S3/R2 IAM buckets, managed TLS PostgreSQL 16 with PITR, and real admin `totp_enc:v1:` MFA enrollment with `ALLOW_DEV_MFA_STUB` disabled before any production cutover.
 
 ---
 
@@ -145,13 +143,13 @@ Every check below reflects **actual post-edit tool execution outputs**:
 
 Use this checklist before promoting to shared staging or evaluating production cutover:
 
-- [ ] Start staging dependencies cleanly (`docker compose -f docker-compose.staging.yml --profile clamav up -d`) and verify container healthchecks (`postgres`, `redis`, `s3`, `mailpit`, `clamav`).
-- [ ] Populate non-default secrets (do **not** reuse values from `.env.staging.example`): 64-char hex `SESSION_SECRET` & `CSRF_SECRET`, PostgreSQL credentials, and S3 credentials.
-- [ ] Run schema migration & verify idempotency: `USE_PGLITE=false npx prisma migrate deploy` (re-run to confirm zero pending migrations).
-- [ ] Run staging seed (`USE_PGLITE=false npx tsx prisma/seed.ts`) **only in staging** (never seed demo passwords into production).
-- [ ] Execute live Docker integration verification: `STAGING_SERVICES_LIVE=true npx tsx --test tests/integration/staging-services.test.ts` (`5/5` required).
-- [ ] Verify `/api/v1/health` reports `database: "postgresql"`, `rateLimitBackend: "redis"`, `mediaStorageBackend: "s3"`, `emailAdapterMode: "smtp"`, and `mediaScannerMode: "clamav"`.
-- [ ] Confirm outbox worker loop (`npm run worker:outbox`) runs cleanly with `deadLetterJobs === 0`.
+- [x] Start staging dependencies cleanly on authorized Linux Docker runner (`ubuntu-latest`, Run `#47997020189`, `docker compose -f docker-compose.staging.yml --profile clamav up -d`) and verify all 5 container healthchecks (`postgres`, `redis`, `s3`, `mailpit`, `clamav`).
+- [ ] Populate non-default secrets (do **not** reuse values from `.env.staging.example`) on any persistent shared staging host: 64-char hex `SESSION_SECRET` & `CSRF_SECRET`, PostgreSQL credentials, and S3 credentials.
+- [x] Run schema migration (`0001..0004`) & verify idempotency on `diu_marketplace_staging` (`USE_PGLITE=false npx prisma migrate deploy`, `prisma-migrate.log`).
+- [x] Run staging seed (`USE_PGLITE=false npm run db:seed`, `prisma-seed.log`) cleanly inside isolated CI staging (never seed demo passwords into production).
+- [x] Execute live Docker integration verification (`STAGING_SERVICES_LIVE=true npx tsx --test tests/integration/staging-services.test.ts`): **`5/5` PASSED** (`staging-services-live.log`).
+- [x] Verify CI `runner` container `/api/v1/health`, `postgresql` + `redis` smoke checks, outbox worker, HTTPS `__Host-diu-session` cookie / fail-closed MFA checks, and Playwright E2E in `G3` (`4m33s`).
+- [x] Verify live Postgres 16 + Redis 7 + SeaweedFS S3 + ClamAV `workflows-api.test.ts` & `adapters.test.ts` in `G4` (**`16/16` PASSED**, `live-workflows-and-adapters.log`).
 - [x] Code-level P1/P2 audit defects resolved & re-verified:
   - Accessible labels added in `src/app/dashboard/profile/page.tsx` and `src/components/seller/ShopProfileTab.tsx` (`totalUnInp: 0`).
   - `Navbar` subtext contrast raised to `bg-espresso/90` + `text-sand` (`totalLowC: 0`).
@@ -164,21 +162,25 @@ Use this checklist before promoting to shared staging or evaluating production c
 
 ## 8. Staging Infrastructure Verification Phase Results
 
-### 8.1 Docker & Compose Readiness (`VERIFIED` Config / `BLOCKED` Engine)
-- **Pinned Compose Definition Verification ([docker-compose.staging.yml](file:///F:/Projects/DIU%20Marketplace/docker-compose.staging.yml)):** Replaced rolling tags with pinned Docker Hub releases (`postgres:16.16-alpine`, `redis:7.4.12-alpine`, `chrislusf/seaweedfs:4.56`, `axllent/mailpit:v1.34.1`, `clamav/clamav:1.5.5`), enforced `MEDIA_SCANNER_MODE: clamav` for staging `app`, wired `worker` dependency on healthy `mailpit` + `SMTP_FROM`/`SMTP_SECURE`, preserved volumes (`diu_staging_pgdata`, `diu_staging_s3`), and verified `docker compose -f docker-compose.staging.yml --profile app config -q` + `--services` exits `0` listing `postgres`, `migrate`, `redis`, `s3`, `mailpit`, `worker`, `clamav`, `app`.
-- **Host Docker Engine Status (`BLOCKED` locally):** Docker Desktop Linux Engine remains unavailable on this workstation (`14.6 GB` RAM constrained before WSL2 startup; existing volumes untouched). Live container startup and `STAGING_SERVICES_LIVE=true` verification must execute on a Linux staging runner.
+### 8.1 Authorized Linux Runner & Compose Execution Evidence (`PASSED` in CI Run `#47997020189`)
+- **Authorized Linux Runner:** GitHub Actions `ubuntu-latest` on `aabeowulf/diu-marketplace` (branch `staging/live-acceptance`, commit `4394da9`), configured with job `live-staging-services-compose` (`G4`) in [.github/workflows/ci.yml](file:///F:/Projects/DIU%20Marketplace/.github/workflows/ci.yml).
+- **Live 5-Service Container Health (`compose-ps.txt`):**
+  - `diu-staging-postgres` (`postgres:16.16-alpine`): `Up 22 seconds (healthy)` on `5432`
+  - `diu-staging-redis` (`redis:7.4.12-alpine`): `Up 22 seconds (healthy)` on `6379`
+  - `diu-staging-s3` (`chrislusf/seaweedfs:4.56`): `Up 22 seconds (healthy)` on `9000`, `9333`
+  - `diu-staging-mailpit` (`axllent/mailpit:v1.34.1`): `Up 22 seconds (healthy)` on `1025`, `8025`
+  - `diu-staging-clamav` (`clamav/clamav:1.5.5`): `Up 22 seconds (healthy)` on `3310`
+- **Dedicated DB Verification & Migration (`prisma-migrate.log` & `prisma-seed.log`):** Verified `127.0.0.1:5432/diu_marketplace_staging`, applied all 4 migrations (`0001_initial_d16_schema`, `0002_d16_constraints_and_partial_indexes`, `0003_policy_scope_uniqueness_and_nan_guards`, `0004_mfa_recovery_codes`), and completed synthetic seed cleanly.
 
-### 8.2 Final Pre-Staging Security & Media Verification Matrix
+### 8.2 Live Staging & Pre-Staging Security Verification Matrix
 
 | Area / Integration | Verification Status | Observed Evidence |
 | :--- | :--- | :--- |
-| **1. WebP Media Resizing & Security** | **VERIFIED** / **PASSED** | Installed `@jsquash/webp@1.5.0` (`0` optional/install scripts, `0` prod vulnerabilities); added `@jsquash/webp` and `wasm-feature-detect` to `serverExternalPackages` ([next.config.ts](file:///F:/Projects/DIU%20Marketplace/next.config.ts)), loaded codec WASM assets locally without `fetch(file://...)`, and updated `async generateSanitizedDerivatives()` ([image-processor.ts](file:///F:/Projects/DIU%20Marketplace/src/lib/integrations/image-processor.ts)) + `runMediaSafetyPipeline()` ([pipeline.ts](file:///F:/Projects/DIU%20Marketplace/src/domain/media/pipeline.ts)). Verified `1600x800` WebP -> `1200x600` (`CARD`) & `400x200` (`THUMBNAIL`) pixel resizing, `600x300` clean re-encoding without raw passthrough, EXIF/`XMP ` stripping, malformed `VP8 ` rejection, and `5000x5000` bomb rejection (`adapters.test.ts`). |
-| **2. OIDC Security Hardening** | **VERIFIED** / **PASSED** (Local & Crypto) / **NOT TESTED** (Live DIU IdP) | Hardened [oidc.ts](file:///F:/Projects/DIU%20Marketplace/src/lib/integrations/oidc.ts) & [oidc/callback](file:///F:/Projects/DIU%20Marketplace/src/app/api/v1/auth/oidc/callback/route.ts) with bounded JWKS TTL cache, automatic cache-bypass refresh on rotated/unknown `kid`, strict `azp` verification even on single-string `aud`, strict `nbf`/`iat` type+skew bounds, and atomic `consumeOidcTransactionOnce()` blocking `diu_oidc_tx` replay before token exchange. Live DIU SSO endpoints remain `NOT TESTED` / `BLOCKED`. |
-| **3. TOTP & Recovery Replay Security** | **PASSED** | Verified AES-256-GCM `totp_enc:v1:` secrets at rest, 8 single-use recovery codes under concurrent 4-way `Promise.all` redemption (`[200, 403, 403, 403]`), fail-closed `503 INTERNAL_ERROR` when `RATE_LIMIT_BACKEND=redis` errors/unreachable, per-account PostgreSQL `api_idempotency_record` isolation, and admin step-up MFA reset (`workflows-api.test.ts` & `adapters.test.ts`). |
-| **4. Staging Infrastructure (`docker-compose.staging.yml`)** | **VERIFIED** (Config) / **BLOCKED** (Live Host) | Pinned all 5 base images (`postgres:16.16-alpine`, `redis:7.4.12-alpine`, `chrislusf/seaweedfs:4.56`, `axllent/mailpit:v1.34.1`, `clamav/clamav:1.5.5`), made `MEDIA_SCANNER_MODE: clamav` mandatory in staging `app`, wired `worker` health dependency on `mailpit`, preserved volumes, and validated compose config cleanly (`exit 0`). |
-| **5. Live Docker Containers** | **BLOCKED** / **SKIPPED** | `npm test` skipped `Live Docker Staging External Services` locally (`STAGING_SERVICES_LIVE` unset / Linux Docker engine offline on host). |
-| **6. Final Regression, Build & Security Suite** | **PASSED** | `npm run typecheck` (`0`), `npm run lint` (`0`), `npx prisma validate` (`valid`), `npm audit --omit=dev --omit=optional` (`0` vulns), `npm run build` (`54/54` routes), `npm run build:worker` (`0`), `npm test` (`32 passed, 0 failed` local suites + `1` skipped live suite), `npm run test:e2e` (`6 passed, 38.5s`), `npm run verify:prod-env` (clean structured JSON error list on missing secrets). |
+| **1. Live 5-Service Integration (`staging-services.test.ts`)** | **PASSED** (`5/5`) | `STAGING_SERVICES_LIVE=true` on Run `#47997020189` (`staging-services-live.log`): Postgres 16 catalog query (`78.6ms`), Redis 7 rate limit (`18.3ms`), Mailpit SMTP `1025` -> API `8025` (`34.8ms`), SeaweedFS S3 `9000` quarantine/strip/approved/delete (`51.9ms`), ClamAV `3310` PNG clean + EICAR reject (`51.6ms`). |
+| **2. Live Postgres/Redis/S3/ClamAV Workflows & Adapters** | **PASSED** (`16/16`) | `live-workflows-and-adapters.log` on Run `#47997020189`: `12/12` `adapters.test.ts` + `4/4` `workflows-api.test.ts` verified against live staging containers (WebP/PNG/JPEG resizing + ClamAV scan, TOTP AES-256-GCM + Redis replay lock + 4-way concurrent recovery code, admin MFA reset, OIDC PKCE/JWKS rotation/callback tx consumption). |
+| **3. Container Build, Worker & Live E2E (`G1/G2` & `G3`)** | **PASSED** | `G1/G2` (`4m58s`) verified zero leaked dev/Prisma deps inside hardened `runner`; `G3` (`4m33s`) verified two-pass idempotent `migrator`, real container DB query + `npm run worker:outbox`, HTTPS fail-closed MFA + `__Host-diu-session` Secure cookie checks, container log PII scan, and Playwright E2E. |
+| **4. OIDC Institutional SSO (`sso.diu.edu.bd`)** | **NOT TESTED** (External) | Client code/JWKS/PKCE/replay checks pass cleanly (`adapters.test.ts` + `workflows-api.test.ts`); real university SSO endpoints & credentials remain externally unprovisioned. |
 
 ### 8.3 Staging Acceptance Decision & Production Prerequisites
-- **STAGING ACCEPTANCE DECISION:** **BLOCKED** on this workstation (cannot execute Phase 5 live container verification offline). **READY FOR LINUX STAGING RUNNER PROMOTION** to execute `docker compose -f docker-compose.staging.yml --profile app up -d`, `npx prisma migrate deploy`, `npx tsx prisma/seed.ts`, and `STAGING_SERVICES_LIVE=true npx tsx --test tests/integration/staging-services.test.ts` (`5/5` pass required for final staging sign-off).
-- **Mandatory Production Prerequisites:** Live Postgres 16 TLS + PITR + migrations `0001..0004`, Redis 7 cluster (`RATE_LIMIT_BACKEND=redis` + distributed TOTP replay store), private S3/R2 buckets (`MEDIA_STORAGE_BACKEND=s3`), ClamAV daemon (`MEDIA_SCANNER_MODE=clamav` + `freshclam`), TLS-authenticated SMTP/SES (`EMAIL_ADAPTER_MODE=smtp`), live DIU OIDC credentials (`DIU_OIDC_ENABLED=true`, `DIU_OIDC_ISSUER`, client keys), enrolled admin `totp_enc:v1:` secrets (`ALLOW_DEV_MFA_STUB` disabled), and `npm run verify:prod-env` exit `0`.
+- **CONTAINERIZED STAGING ACCEPTANCE:** **PASSED** for the 5-service Docker Compose staging stack (`PostgreSQL 16.16`, `Redis 7.4.12`, `SeaweedFS 4.56`, `Mailpit v1.34.1`, `ClamAV 1.5.5`) on authorized GitHub Actions `ubuntu-latest` CI Run `#47997020189` (branch `staging/live-acceptance` @ `4394da9`). **Full institutional OIDC & persistent staging host cutover remain NOT TESTED / UNPROVISIONED.**
+- **Mandatory Production Prerequisites:** Live Postgres 16 TLS + PITR + migrations `0001..0004`, Redis 7 cluster (`RATE_LIMIT_BACKEND=redis` + distributed TOTP replay store), private S3/R2 buckets (`MEDIA_STORAGE_BACKEND=s3`), ClamAV daemon (`MEDIA_SCANNER_MODE=clamav` + `freshclam`), TLS-authenticated SMTP/SES (`EMAIL_ADAPTER_MODE=smtp`), live DIU OIDC credentials (`DIU_OIDC_ENABLED=true`, `DIU_OIDC_ISSUER`, client keys), enrolled admin `totp_enc:v1:` secrets (`ALLOW_DEV_MFA_STUB` disabled), and `npm run verify:prod-env` exit `0`. **NO-GO FOR PRODUCTION.**
