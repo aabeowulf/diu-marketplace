@@ -5,7 +5,7 @@
 The platform supports both browser-based cookie sessions and native/API Bearer tokens through `src/lib/auth/session.ts`:
 
 1. **Web Cookie Mode (`webCookie`)**:
-   - Sets an `HttpOnly`, `SameSite=Lax`, `Path=/` signed session cookie (`diu_session`, `Secure` when not `http://localhost`/`development`).
+   - Sets an `HttpOnly`, `SameSite=Lax`, `Path=/` signed session cookie (`__Host-diu-session` with `Secure` whenever `APP_URL` is HTTPS or `COOKIE_SECURE=true`; `diu_session` on local HTTP dev).
    - Enforces CSRF double-submit / header verification (`X-CSRF-Token` matching cookie/session CSRF secret) on all mutating `POST`/`PATCH`/`PUT`/`DELETE` requests authenticated via cookies.
 2. **Native Bearer Mode (`nativeBearer`)**:
    - Activated by sending `X-Client-Type: native` on `/api/v1/auth/login` or `/api/v1/auth/register`.
@@ -25,10 +25,10 @@ The platform supports both browser-based cookie sessions and native/API Bearer t
 
 ## 3. Admin RBAC & Mandatory MFA Step-Up
 
-- Every `/api/v1/admin/*` route calls `requireAdmin(req, permissionKey)`.
+- Every `/api/v1/admin/*` route calls `requireAdminCapability(req, requiredPermission, opts)` ([src/lib/auth/session.ts](./src/lib/auth/session.ts)).
 - **Strict Rules**:
-  - Account must hold an active `AdminRoleAssignment` matching the required role (`ELIGIBILITY_REVIEWER`, `TRUST_MODERATOR`, `POLICY_ADMIN`, `SUPER_ADMIN`).
-  - Session **must** have `mfaVerified: true` (step-up TOTP verification completed at login or step-up).
+  - Account must hold an active `AdminRoleAssignment` with permissions matching the required capability (seeded roles in [prisma/seed.ts](./prisma/seed.ts): `ELIGIBILITY_REVIEWER`, `MODERATOR`, `CONFIGURATION_ADMIN`, `AUDITOR`).
+  - Session **must** have `mfaVerified: true` (and `stepUpFresh: true` where `requireStepUp: true` is enforced, e.g. admin MFA reset).
   - Unverified or normal student accounts receive `403 FORBIDDEN` (`MFA_REQUIRED` or `INSUFFICIENT_ROLE`) server-side regardless of client UI state.
   - Every admin adjudication, moderation action, policy mutation, role grant/revoke, or background job replay writes an append-only `AuditEvent` record (`T46`).
 
@@ -57,9 +57,9 @@ The platform supports both browser-based cookie sessions and native/API Bearer t
 - **OIDC Endpoints (`src/app/api/v1/auth/oidc/{login,callback}/route.ts`, `src/lib/integrations/oidc.ts`)**:
   - Disabled by default (`DIU_OIDC_ENABLED=false`) failing closed (`503 ELIGIBILITY_SOURCE_UNAVAILABLE`).
   - `GET /api/v1/auth/oidc/login` generates PKCE `S256` (`code_verifier`/`code_challenge`), `state`, and `nonce`, sealing the transaction in an `HttpOnly`, `SameSite=Lax`, AES-256-GCM cookie (`diu_oidc_tx`) scoped to `/api/v1/auth/oidc`.
-  - `GET /api/v1/auth/oidc/callback` rejects provider errors safely without reflecting raw tokens/secrets, validates `state` (`timingSafeEqual`) & transaction expiry, exchanges authorization code, cryptographically verifies the JWT `id_token` against HTTPS JWKS (`RS*`/`PS*`/`ES*`, rejecting `alg=none`), checks `iss`, `aud`/`azp`, `nonce`, `exp`, `nbf`, `iat`, and `sub`.
+  - `GET /api/v1/auth/oidc/callback` rejects provider errors safely without reflecting raw tokens/secrets, validates `state` (`timingSafeEqual`), consumes `{state}:{nonce}` atomically via `consumeOidcTransactionOnce()` before token exchange, exchanges authorization code, cryptographically verifies the JWT `id_token` against cached/rotated HTTPS JWKS (`RS*`/`PS*`/`ES*`, rejecting `alg=none`, with automatic single cache-bypass retry on unknown `kid`), and enforces `iss`, `aud`/`azp`, `nonce`, `exp`, `nbf`, `iat`, and `sub`.
   - **Account Linking & Non-Automatic Eligibility Policy**: Unmatched emails create a new `Account` + `ExternalIdentityLink` (`provider_key='diu_oidc'`) and open an `EligibilityCase` in `SUBMITTED` (`AUTHORIZED_INTEGRATION`) — **an `@diu.edu.bd` domain claim alone never auto-grants `ELIGIBLE`**. Existing accounts only link when **both** local `AccountEmail` and OIDC `email_verified` are verified (failing `409 CONFLICT` otherwise to block pre-hijacking), and admin accounts still require MFA step-up after OIDC sign-in.
 - **TOTP Enrollment, AES-256-GCM Secret Storage & Multi-Instance Replay Protection (`src/lib/auth/session.ts`)**:
-  - `POST /api/v1/me/mfa/totp/enroll` & `/confirm` & `/disable`, `GET /api/v1/me/mfa/totp`, and `POST /api/v1/admin/accounts/{accountId}/mfa/reset` (requires `ops:jobs` + `stepUpFresh`).
-  - Secrets are encrypted at rest with AES-256-GCM (`totp_enc:v1:...` derived via HKDF-SHA256 from `SESSION_SECRET`); 8 single-use recovery backup codes (`HMAC-SHA256` digested in `auth_adapter_mfa_recovery_code`) are issued once on enrollment.
-  - Time-step replay protection claims steps atomically across instances & restarts via Redis `SET NX PX 120000` when `RATE_LIMIT_BACKEND=redis`, falling back to PostgreSQL unique index enforcement in `api_idempotency_record`.
+  - `POST /api/v1/me/mfa/totp/enroll` & `/confirm` & `/disable`, `GET /api/v1/me/mfa/totp`, and `POST /api/v1/admin/accounts/{accountId}/mfa/reset` (requires `ops:jobs` + `requireStepUp: true`).
+  - Secrets are encrypted at rest with AES-256-GCM (`totp_enc:v1:...` derived via HKDF-SHA256 from `SESSION_SECRET`); 8 single-use recovery backup codes (`HMAC-SHA256` digested in `auth_adapter_mfa_recovery_code`) are issued once on enrollment and redeemed atomically (`WHERE consumed_at IS NULL`).
+  - Time-step replay protection claims steps atomically across instances & restarts via Redis `SET NX PX 120000` when `RATE_LIMIT_BACKEND=redis` (failing closed `503` if Redis errors/unreachable), or PostgreSQL unique index enforcement in `api_idempotency_record` when Redis is disabled.

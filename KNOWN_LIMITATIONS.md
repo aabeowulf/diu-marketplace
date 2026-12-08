@@ -2,17 +2,17 @@
 
 ## 1. Local Staging Verified vs External Institutional Integrations
 
-All core platform code, PostgreSQL 16.16 schema & migrations, and 5 local staging containers (`postgres:16-alpine`, `redis:7-alpine`, `chrislusf/seaweedfs:latest` S3, `axllent/mailpit`, `clamav/clamav:stable`) have been verified running live on Docker Desktop.
+All core platform code, PostgreSQL `16.16` schema & migrations (`0001`–`0004`), and all 5 pinned staging containers (`postgres:16.16-alpine`, `redis:7.4.12-alpine`, `chrislusf/seaweedfs:4.56` S3, `axllent/mailpit:v1.34.1`, `clamav/clamav:1.5.5`) passed live containerized CI in GitHub Actions Run `#47997020189` (`ubuntu-latest`).
 
 The following items remain **unverified external institutional/production dependencies**:
 
 1. **DIU SSO / OAuth2 Identity Directory (`DIU_OIDC_ENABLED`)**:
-   - PKCE `S256` client adapter ([oidc.ts](./src/lib/integrations/oidc.ts)) has been tested against spec rules and fails closed when disabled/misconfigured, but **live university OIDC issuer (`sso.diu.edu.bd`) endpoints and student claims have not been connected**.
-   - Local credential/session tables (`auth_adapter_*`) remain active for dev/staging until OIDC cutover.
+   - PKCE `S256` adapter ([oidc.ts](./src/lib/integrations/oidc.ts)) and live route handlers ([oidc/login](./src/app/api/v1/auth/oidc/login/route.ts), [oidc/callback](./src/app/api/v1/auth/oidc/callback/route.ts)) are implemented and pass cryptographic, JWKS key-rotation, `azp`/`nbf`/`iat`, replay-block, and mocked-HTTP callback tests, failing closed (`503`) when disabled.
+   - **Live university OIDC issuer (`sso.diu.edu.bd`) endpoints and student claims remain unprovisioned externally.**
 2. **Institutional SMTP / SES Relay**:
-   - Real SMTP protocol delivery was verified end-to-end against `axllent/mailpit` (`1025`). Authenticated TLS relay credentials (`587`/`465` STARTTLS/SMTPS) for `@diu.edu.bd` outbound mail remain unprovisioned.
-3. **Production Cloud S3 / Cloudflare R2 & Image Pixel Resizing**:
-   - AWS SigV4 private bucket operations (`quarantine` + `approved`) were verified live against `chrislusf/seaweedfs:latest` (`9000`). Production AWS S3 / R2 bucket IAM policies and containerized pixel-resizing workers (replacing local binary-only `tEXt`/EXIF chunk stripping in [image-processor.ts](./src/lib/integrations/image-processor.ts)) remain to be wired in cloud infra.
+   - Real SMTP protocol delivery was verified end-to-end against `axllent/mailpit:v1.34.1` (`1025`). Authenticated TLS relay credentials (`587` `STARTTLS` / `465` implicit TLS) for `@diu.edu.bd` outbound mail remain unprovisioned.
+3. **Production Cloud S3 / Cloudflare R2**:
+   - AWS SigV4 private bucket operations (`quarantine` + `approved`) were verified live against `chrislusf/seaweedfs:4.56` (`9000`), and pixel resizing (`CARD <= 1200px`, `THUMBNAIL <= 400px`) is implemented in [image-processor.ts](./src/lib/integrations/image-processor.ts) for PNG, JPEG (`jpeg-js`), and WebP (`@jsquash/webp` WASM). Production AWS S3 / Cloudflare R2 bucket IAM provisioning remains external.
 4. **S3 Presigned Direct Browser Upload**:
    - Local/staging flows authenticate uploads through `/api/v1/media/upload-intents` -> `/api/v1/media/quarantine-upload/{mediaId}` capability tokens (which persist to `s3` or `local_fs` backend); direct client-to-S3 presigned PUT URLs can be swapped behind `uploadUrl` without changing `/complete`.
 5. **Production Admin MFA Provisioning (`ALLOW_DEV_MFA_STUB`)**:

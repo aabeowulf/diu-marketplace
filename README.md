@@ -1,44 +1,62 @@
-# DIU Marketplace documentation bundle
+# DIU Marketplace
 
-**Bundle date:** 2 December 2026  
-**Purpose:** one package containing the supplied source documentation and the latest review drafts prepared during the documentation closeout.
+**Campus-First Discovery & Direct-Contact Marketplace for Daffodil International University**  
+Visual Identity: **Retro-Futurist Editorial Commerce** (`#1A120E`, `#3A2418`, `#6B4A2E`, `#A88462`, `#D5C4AE`, `#4A4A46`)
 
-## Status
+> DIU Marketplace is strictly a verified-student discovery and direct-contact storefront index. Online carts, payments, escrow, checkout, and stock/order fulfilment are excluded by architectural invariant.
 
-This bundle is complete as a **documentation review package**. It is not a signed-off production specification. The source D-16 and D-17 files identify approval as pending, and D-18/API decisions still need project-owner, Security, Legal and DIU review where applicable. The updated matrix, OpenAPI and closure tracker are explicitly review drafts.
+---
 
-The earlier generated closure pack v1.0 is intentionally excluded because its source-availability note became outdated after D-16 and D-17 were located. Use the v1.2 closure update and tracker for current status.
+## Current Engineering & Release Status
 
-## Supplied source documents
+- **CI Containerized Staging Acceptance:** **PASSED** (`GitHub Actions Run #47997020189`: `G1/G2`, `G3`, `G4` on `ubuntu-latest`)
+- **Live DIU Institutional OIDC:** **NOT TESTED** (code & crypto/mock routes verified; real university IdP credentials unprovisioned)
+- **External Production Services:** **NOT TESTED** (Managed PostgreSQL TLS+PITR, Redis TLS, Cloud S3/R2 IAM, Institutional TLS SMTP relay)
+- **Persistent Institutional Staging:** **PENDING** ([INSTITUTIONAL_STAGING_PROVISIONING.md](./INSTITUTIONAL_STAGING_PROVISIONING.md))
+- **Production Release Decision:** **NO-GO** ([RELEASE_READINESS_REPORT.md](./RELEASE_READINESS_REPORT.md))
 
-| Document | Version | Role |
-|---|---:|---|
-| `DIU_Marketplace_Complete_Data_Structure_ERD_Data_Dictionary_v1.0.docx` | D-16 v1.0 | Data model, ERD and field dictionary |
-| `DIU_Marketplace_Data_Structure_Diagram_Pack_v1.0.zip` | v1.0 | Data structure diagrams |
-| `DIU_Marketplace_Workflow_Pipeline_Architecture_Specification_v1.0.docx/.pdf` | D-17 v1.0 | Workflow, security, CI/CD and operations specification |
-| `DIU_Marketplace_Workflow_Pipeline_Diagram_Pack_v1.0.zip` and `DIU_Marketplace_Workflow_Pipeline_Master_Diagram_v1.0.png` | v1.0 | Workflow and pipeline diagrams |
-| `DIU_Marketplace_Complete_API_Contract_Specification_v1.1.docx/.pdf` | D-18 v1.1 | Complete API contract specification |
-| `DIU_Marketplace_API_Contract_Pack_v1.1.zip` | v1.1 | API contract package |
-| `DIU_Marketplace_API_Contract_OpenAPI_v1.1.yaml` | v1.1 | Source OpenAPI contract |
-| `DIU_Marketplace_Data_API_Traceability_Matrix_v1.0.xlsx` | v1.0 | Source data/API traceability matrix |
+---
 
-## Latest review drafts
+## Architecture & Stack
 
-| Document | What it contains | Approval status |
-|---|---|---|
-| `DIU_Marketplace_Planning_Closure_Update_v1.2.md` | Findings, validation, prioritized remaining work and explicit source-vs-analysis distinctions | Current review summary; sign-off pending |
-| `DIU_Marketplace_Planning_Closure_Tracker_v1.2.xlsx` | 21 gaps, 28 source decisions and 8 workstreams | Tracks open approvals/evidence; not a sign-off |
-| `DIU_Marketplace_Data_API_Traceability_Matrix_v1.1-draft.xlsx` | Adds WF-14–WF-17, corrects applicant eligibility exposure, reconciles route changes and records two new gaps | Draft; owner approval and source synchronization required |
-| `DIU_Marketplace_API_Contract_OpenAPI_v1.2-draft.yaml` | Proposed route disambiguation, browser/native auth alternatives, tag descriptions and public error responses | Draft; 0 lint errors, 13 warnings; compatibility/security review and generator dry-run remain |
+- **Application:** Next.js `16.5.0` (App Router, `92` API route handlers across `89` OpenAPI v1.2-draft operations, `18` UI pages, self-hosted fonts in `src/app/fonts/`)
+- **Persistence:** Prisma `6.19.3` + PostgreSQL `16.x` (`0001`–`0004` migrations), with local PGlite fallback (`USE_PGLITE=true`) for development/automated local tests
+- **Security & Auth:** Hybrid session (`__Host-diu-session` / `diu_session` + CSRF header) & Bearer tokens, `scrypt` password hashing, PKCE `S256` OIDC (`/api/v1/auth/oidc/{login,callback}`), RFC 6238 TOTP (`totp_enc:v1:` AES-256-GCM + 8 single-use recovery codes + Redis/PostgreSQL replay locks), server RBAC (`requireAdminCapability`), strict DTO allowlists (`src/lib/dto/allowlists.ts`)
+- **Media Safety:** Quarantine S3/local storage -> magic-byte check -> ClamAV `zINSTREAM` fail-closed scanning -> EXIF/XMP stripping + PNG/JPEG (`jpeg-js`)/WebP (`@jsquash/webp` WASM) `CARD` (`<= 1200px`) & `THUMBNAIL` (`<= 400px`) derivative generation -> private `/api/v1/media/[mediaId]/public` serving
+- **Background Worker:** Transactional outbox + retry/dead-letter handling (`src/workers/run-once.ts` -> `npm run worker:outbox`)
 
-## Key pending items
+---
 
-1. Define field-level payload allowlists for all 56 response families, especially applicant versus reviewer eligibility data.
-2. Approve and synchronize the dedicated ownership-transfer lifecycle and persistence model.
-3. Reconcile D-16 and D-17 shop lifecycle vocabulary, including `SUSPENDED` and `Active`/`PUBLISHED`.
-4. Approve the proposed API route changes and browser/native authentication design; run client/server generator compatibility checks.
-5. Complete required Security, legal, DIU, QA, NFR and operations decisions/evidence before implementation readiness.
+## Local Development & Verification
 
-No application source code or test suite was included in the supplied folder, so this package does not claim application build, runtime or database verification.
+```bash
+npm ci
+npx prisma generate
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npm run build:worker
+npm run test:e2e
+```
 
-The source documents in this bundle are copies. The original files in Downloads were left unchanged.
+Start local server with PGlite (`http://localhost:3000`):
+
+```bash
+USE_PGLITE=true ALLOW_DEV_MFA_STUB=true npm run dev
+```
+
+*(Or `npm run build` followed by `USE_PGLITE=true NODE_ENV=production APP_URL=http://localhost:3000 SESSION_SECRET=<32+-char-local> CSRF_SECRET=<32+-char-local> ALLOW_DEV_MFA_STUB=true npm run start`.)*
+
+---
+
+## Authoritative Project Documentation
+
+- [DESIGN.md](./DESIGN.md) — Approved Retro-Futurist Editorial design system & tokens
+- [AUTHENTICATION_AND_SECURITY.md](./AUTHENTICATION_AND_SECURITY.md) — Auth, OIDC, TOTP MFA, RBAC & security invariants
+- [INSTITUTIONAL_STAGING_PROVISIONING.md](./INSTITUTIONAL_STAGING_PROVISIONING.md) — OIDC, infra, secret inventory & persistent staging spec
+- [RELEASE_READINESS_REPORT.md](./RELEASE_READINESS_REPORT.md) — Audit & CI Run `#47997020189` verification ledger
+- [FINAL_PROJECT_COMPLETION_REPORT.md](./FINAL_PROJECT_COMPLETION_REPORT.md) — Master Mission phase completion & governance register
+- [OPERATIONS_RUNBOOK.md](./OPERATIONS_RUNBOOK.md), [BACKUP_AND_RECOVERY.md](./BACKUP_AND_RECOVERY.md), [INCIDENT_RESPONSE.md](./INCIDENT_RESPONSE.md), [ROLLBACK_RUNBOOK.md](./ROLLBACK_RUNBOOK.md), [PRODUCTION_DEPLOYMENT_RUNBOOK.md](./PRODUCTION_DEPLOYMENT_RUNBOOK.md)
+- [UAT_ACCEPTANCE_REPORT.md](./UAT_ACCEPTANCE_REPORT.md) — Role-based UAT ledger (automated vs pending institutional tester sign-off)
+- Original Planning & Schema Docs: [API_DOCUMENTATION.md](./API_DOCUMENTATION.md), [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md), [DIU_Marketplace_Planning_Closure_Update_v1.2.md](./DIU_Marketplace_Planning_Closure_Update_v1.2.md) *(historically captured 2 December 2026 source bundle artifacts remain alongside the live implementation)*

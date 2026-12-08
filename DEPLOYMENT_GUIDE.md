@@ -16,11 +16,11 @@ DIU Marketplace uses a canonical `npm@11.19.1` workflow (`package-lock.json`) an
 
 ## 2. Docker Staging Topology (`docker-compose.staging.yml`)
 
-- `postgres`: `postgres:16-alpine` (`PostgreSQL 16.16`, port `5432`)
-- `redis`: `redis:7-alpine` (port `6379`) — distributed rate limiting (`RATE_LIMIT_BACKEND=redis`)
-- `s3`: `chrislusf/seaweedfs:latest` (S3 API port `9000`, Master port `9333`) — AWS SigV4 private quarantine & approved buckets
-- `mailpit`: `axllent/mailpit:latest` (`1025` SMTP, `8025` Web UI/API) — staging SMTP verification
-- `clamav` (`--profile clamav`): `clamav/clamav:stable` (port `3310`) — live `clamd` `zINSTREAM` scanning
+- `postgres`: `postgres:16.16-alpine` (`PostgreSQL 16.16`, port `5432`)
+- `redis`: `redis:7.4.12-alpine` (port `6379`) — distributed rate limiting (`RATE_LIMIT_BACKEND=redis`) & TOTP/OIDC replay locks
+- `s3`: `chrislusf/seaweedfs:4.56` (S3 API port `9000`, Master port `9333`) — AWS SigV4 private quarantine & approved buckets
+- `mailpit`: `axllent/mailpit:v1.34.1` (`1025` SMTP, `8025` Web UI/API) — staging SMTP verification
+- `clamav` (`--profile clamav` / mandatory in `--profile app`): `clamav/clamav:1.5.5` (port `3310`) — live `clamd` `zINSTREAM` scanning
 - `migrate`, `app`, & `worker` (`--profile app`): Runs isolated `migrator` job first (`service_completed_successfully`), then launches hardened `runner` web & compiled outbox worker containers.
 
 See [.env.staging.example](./.env.staging.example) for staging variables and [.env.production.example](./.env.production.example) for production.
@@ -81,4 +81,4 @@ gh workflow run ci.yml --ref main
 
 1. Provision managed TLS PostgreSQL (`sslmode=require`), managed Redis 7+, private S3/R2 buckets (`BlockPublicAcls` / `BlockPublicPolicy`), dedicated ClamAV service (`freshclam`), and image resizing workers.
 2. Run `migrator` container (`npx prisma migrate deploy`) in a pre-deploy job after capturing a verified DB snapshot.
-3. Implement live OIDC route handlers (`/api/v1/auth/oidc/login` and `/api/v1/auth/oidc/callback`) and pass sandbox/staging IdP authentication & institutional eligibility acceptance testing before enabling DIU institutional OIDC (`DIU_OIDC_ENABLED=true`) or removing local fallback login; configure institutional SMTP (`587` STARTTLS + SPF/DKIM/DMARC), `>=32`-byte random `SESSION_SECRET`/`CSRF_SECRET`, `APP_URL=https://...`, and real `totp:<base32>` admin secrets; confirm `npm run verify:prod-env` exits `0`.
+3. Complete sandbox/staging DIU IdP testing on the existing `/api/v1/auth/oidc/login` and `/api/v1/auth/oidc/callback` routes and obtain written approval before enabling DIU institutional OIDC (`DIU_OIDC_ENABLED=true`) or removing local fallback login; configure institutional SMTP (`465` implicit TLS or `587` `STARTTLS` + SPF/DKIM/DMARC), `>=32`-byte random `SESSION_SECRET`/`CSRF_SECRET`, `APP_URL=https://...`, and real `totp_enc:v1:` admin secrets; confirm `npm run verify:prod-env` exits `0`.
