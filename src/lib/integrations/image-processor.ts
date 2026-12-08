@@ -1,23 +1,57 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import jpeg from 'jpeg-js';
+import type decodePngFn from '@jsquash/png/decode.js';
+import type encodePngFn from '@jsquash/png/encode.js';
 import type decodeWebpFn from '@jsquash/webp/decode.js';
 import type encodeWebpFn from '@jsquash/webp/encode.js';
+
+interface PngCodecs {
+  decode: typeof decodePngFn;
+  encode: typeof encodePngFn;
+}
 
 interface WebpCodecs {
   decode: typeof decodeWebpFn;
   encode: typeof encodeWebpFn;
 }
 
+let pngCodecsPromise: Promise<PngCodecs> | null = null;
 let webpCodecsPromise: Promise<WebpCodecs> | null = null;
 
-function resolveWebpWasmAssetPath(relativePath: string): string {
-  const fromCwd = path.resolve(process.cwd(), 'node_modules/@jsquash/webp', relativePath);
+function resolvePackageWasmAssetPath(packageName: string, relativePath: string): string {
+  const fromCwd = path.resolve(process.cwd(), 'node_modules', packageName, relativePath);
   if (fs.existsSync(fromCwd)) {
     return fromCwd;
   }
-  throw new Error(`Unable to locate @jsquash/webp WASM codec asset: ${relativePath}`);
+  throw new Error(`Unable to locate ${packageName} WASM codec asset: ${relativePath}`);
+}
+
+async function getPngCodecs(): Promise<PngCodecs> {
+  if (!pngCodecsPromise) {
+    pngCodecsPromise = (async () => {
+      const [decMod, encMod] = await Promise.all([
+        import('@jsquash/png/decode.js'),
+        import('@jsquash/png/encode.js'),
+      ]);
+      const wasmBytes = fs.readFileSync(
+        resolvePackageWasmAssetPath('@jsquash/png', 'codec/pkg/squoosh_png_bg.wasm')
+      );
+      const wasmModule = new WebAssembly.Module(wasmBytes);
+      await Promise.all([
+        (decMod.init as unknown as (mod: WebAssembly.Module) => Promise<unknown>)(wasmModule),
+        (encMod.init as unknown as (mod: WebAssembly.Module) => Promise<unknown>)(wasmModule),
+      ]);
+      return {
+        decode: decMod.default,
+        encode: encMod.default,
+      };
+    })().catch((err) => {
+      pngCodecsPromise = null;
+      throw err;
+    });
+  }
+  return pngCodecsPromise;
 }
 
 async function getWebpCodecs(): Promise<WebpCodecs> {
@@ -28,10 +62,13 @@ async function getWebpCodecs(): Promise<WebpCodecs> {
         import('@jsquash/webp/encode.js'),
         import('wasm-feature-detect'),
       ]);
-      const decWasm = fs.readFileSync(resolveWebpWasmAssetPath('codec/dec/webp_dec.wasm'));
+      const decWasm = fs.readFileSync(
+        resolvePackageWasmAssetPath('@jsquash/webp', 'codec/dec/webp_dec.wasm')
+      );
       const useSimd = await featureMod.simd();
       const encWasm = fs.readFileSync(
-        resolveWebpWasmAssetPath(
+        resolvePackageWasmAssetPath(
+          '@jsquash/webp',
           useSimd ? 'codec/enc/webp_enc_simd.wasm' : 'codec/enc/webp_enc.wasm'
         )
       );
@@ -66,6 +103,31 @@ function toArrayBufferViewCopy(buf: Buffer): ArrayBuffer {
 
 export const MAX_IMAGE_DIMENSION = 4096;
 export const MAX_IMAGE_TOTAL_PIXELS = 16_000_000;
+export const MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024;
+export const IMAGE_PROCESSING_TIMEOUT_MS = 10_000;
+
+async function withProcessingTimeout<T>(
+  work: Promise<T>,
+  label: string,
+  timeoutMs = IMAGE_PROCESSING_TIMEOUT_MS
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Image processing timed out during ${label} (${timeoutMs}ms limit).`));
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
 
 export interface ProcessedImageResult {
   mime: 'image/png' | 'image/jpeg' | 'image/webp';
@@ -164,181 +226,16 @@ function resizeRgbaBilinear(
   return dst;
 }
 
-function crc32(buf: Buffer): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i]!;
-    for (let k = 0; k < 8; k++) {
-      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type: string, data: Buffer): Buffer {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const t = Buffer.from(type, 'ascii');
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-  return Buffer.concat([len, t, data, crc]);
-}
-
-function paethPredictor(a: number, b: number, c: number): number {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
-}
-
-function decodePngToRgba(buf: Buffer): { width: number; height: number; rgba: Uint8Array } | null {
-  let offset = 8;
-  let width = 0;
-  let height = 0;
-  let bitDepth = 8;
-  let colorType = 6;
-  let interlace = 0;
-  let palette: Buffer | null = null;
-  let trns: Buffer | null = null;
-  const idatParts: Buffer[] = [];
-
-  while (offset + 12 <= buf.length) {
-    const length = buf.readUInt32BE(offset);
-    const totalLen = 12 + length;
-    if (offset + totalLen > buf.length) return null;
-    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
-    const data = buf.subarray(offset + 8, offset + 8 + length);
-
-    if (type === 'IHDR' && data.length >= 13) {
-      width = data.readUInt32BE(0);
-      height = data.readUInt32BE(4);
-      bitDepth = data[8]!;
-      colorType = data[9]!;
-      interlace = data[12]!;
-    } else if (type === 'PLTE') {
-      palette = data;
-    } else if (type === 'tRNS') {
-      trns = data;
-    } else if (type === 'IDAT') {
-      idatParts.push(data);
-    } else if (type === 'IEND') {
-      break;
-    }
-    offset += totalLen;
-  }
-
-  validateDimensionBounds(width, height);
-  if (idatParts.length === 0 || bitDepth !== 8 || interlace !== 0) {
-    return null;
-  }
-
-  const bppByType: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
-  const bpp = bppByType[colorType];
-  if (!bpp) return null;
-
-  const inflated = zlib.inflateSync(Buffer.concat(idatParts));
-  const stride = width * bpp;
-  if (inflated.length < height * (stride + 1)) return null;
-
-  const rawPixels = new Uint8Array(height * stride);
-  for (let y = 0; y < height; y++) {
-    const rowStart = y * (stride + 1);
-    const filter = inflated[rowStart]!;
-    const outRow = y * stride;
-    const prevRow = (y - 1) * stride;
-
-    for (let x = 0; x < stride; x++) {
-      const val = inflated[rowStart + 1 + x]!;
-      const a = x >= bpp ? rawPixels[outRow + x - bpp]! : 0;
-      const b = y > 0 ? rawPixels[prevRow + x]! : 0;
-      const c = y > 0 && x >= bpp ? rawPixels[prevRow + x - bpp]! : 0;
-      let recon = val;
-      if (filter === 1) recon = (val + a) & 0xff;
-      else if (filter === 2) recon = (val + b) & 0xff;
-      else if (filter === 3) recon = (val + ((a + b) >> 1)) & 0xff;
-      else if (filter === 4) recon = (val + paethPredictor(a, b, c)) & 0xff;
-      else if (filter !== 0) return null;
-      rawPixels[outRow + x] = recon;
-    }
-  }
-
-  const rgba = new Uint8Array(width * height * 4);
-  for (let i = 0; i < width * height; i++) {
-    const o = i * 4;
-    if (colorType === 6) {
-      rgba[o] = rawPixels[o]!;
-      rgba[o + 1] = rawPixels[o + 1]!;
-      rgba[o + 2] = rawPixels[o + 2]!;
-      rgba[o + 3] = rawPixels[o + 3]!;
-    } else if (colorType === 2) {
-      const s = i * 3;
-      rgba[o] = rawPixels[s]!;
-      rgba[o + 1] = rawPixels[s + 1]!;
-      rgba[o + 2] = rawPixels[s + 2]!;
-      rgba[o + 3] = 255;
-    } else if (colorType === 0) {
-      const v = rawPixels[i]!;
-      rgba[o] = v;
-      rgba[o + 1] = v;
-      rgba[o + 2] = v;
-      rgba[o + 3] = 255;
-    } else if (colorType === 4) {
-      const s = i * 2;
-      const v = rawPixels[s]!;
-      rgba[o] = v;
-      rgba[o + 1] = v;
-      rgba[o + 2] = v;
-      rgba[o + 3] = rawPixels[s + 1]!;
-    } else if (colorType === 3 && palette) {
-      const idx = rawPixels[i]! * 3;
-      rgba[o] = palette[idx] ?? 0;
-      rgba[o + 1] = palette[idx + 1] ?? 0;
-      rgba[o + 2] = palette[idx + 2] ?? 0;
-      rgba[o + 3] = trns && rawPixels[i]! < trns.length ? trns[rawPixels[i]!]! : 255;
-    }
-  }
-
-  return { width, height, rgba };
-}
-
-function encodeCleanPngRgba(rgba: Uint8Array, width: number, height: number): Buffer {
-  const stride = width * 4;
-  const raw = Buffer.alloc((stride + 1) * height);
-  for (let y = 0; y < height; y++) {
-    const rowOff = y * (stride + 1);
-    raw[rowOff] = 0;
-    Buffer.from(rgba.buffer, rgba.byteOffset + y * stride, stride).copy(raw, rowOff + 1);
-  }
-  const compressed = zlib.deflateSync(raw);
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', compressed),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
-}
-
 function stripPngMetadata(buf: Buffer): { bytes: Buffer; stripped: number } {
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  if (buf.length < 24 || !buf.subarray(0, 8).equals(sig)) {
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(sig)) {
     throw new Error('Invalid PNG header signature.');
   }
   const dropTypes = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME']);
   const chunks: Buffer[] = [sig];
   let offset = 8;
   let stripped = 0;
+  let sawIhdr = false;
   let sawIend = false;
 
   while (offset + 12 <= buf.length) {
@@ -348,6 +245,15 @@ function stripPngMetadata(buf: Buffer): { bytes: Buffer; stripped: number } {
       throw new Error('Malformed or truncated PNG chunk.');
     }
     const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    if (!sawIhdr) {
+      if (type !== 'IHDR' || length !== 13) {
+        throw new Error('Malformed PNG: first chunk must be a valid 13-byte IHDR.');
+      }
+      const data = buf.subarray(offset + 8, offset + 8 + 13);
+      validateDimensionBounds(data.readUInt32BE(0), data.readUInt32BE(4));
+      sawIhdr = true;
+    }
+
     const chunkBuf = buf.subarray(offset, offset + totalChunkLen);
     if (dropTypes.has(type)) {
       stripped += totalChunkLen;
@@ -361,8 +267,8 @@ function stripPngMetadata(buf: Buffer): { bytes: Buffer; stripped: number } {
     }
   }
 
-  if (!sawIend) {
-    throw new Error('Malformed PNG missing IEND terminator.');
+  if (!sawIhdr || !sawIend) {
+    throw new Error('Malformed PNG missing IHDR or IEND terminator.');
   }
   if (offset < buf.length) {
     stripped += buf.length - offset;
@@ -558,6 +464,12 @@ export function processAndStripImageMetadata(
   buf: Buffer,
   mime: 'image/png' | 'image/jpeg' | 'image/webp'
 ): ProcessedImageResult {
+  if (buf.length === 0) {
+    throw new Error('Empty image payload cannot be processed.');
+  }
+  if (buf.length > MAX_IMAGE_INPUT_BYTES) {
+    throw new Error(`Image payload exceeds maximum input size (${MAX_IMAGE_INPUT_BYTES} bytes).`);
+  }
   if (mime === 'image/png') {
     const { bytes, stripped } = stripPngMetadata(buf);
     const width = bytes.length >= 24 ? bytes.readUInt32BE(16) : undefined;
@@ -577,179 +489,147 @@ export function processAndStripImageMetadata(
   return { mime, bytes, strippedMetadataBytes: stripped, width, height };
 }
 
+interface DecodedRgbaImage {
+  data: Uint8Array | ImageDataArray;
+  width: number;
+  height: number;
+}
+
+function assertValidDecodedImage(decoded: DecodedRgbaImage | null | undefined, label: string): DecodedRgbaImage {
+  if (
+    !decoded ||
+    decoded.width < 1 ||
+    decoded.height < 1 ||
+    decoded.data.length !== decoded.width * decoded.height * 4
+  ) {
+    throw new Error(`Uploaded ${label} image stream could not be decoded safely.`);
+  }
+  validateDimensionBounds(decoded.width, decoded.height);
+  return decoded;
+}
+
+async function buildDerivativesFromRgba(
+  decoded: DecodedRgbaImage,
+  strippedMetadataBytes: number,
+  mime: 'image/png' | 'image/jpeg' | 'image/webp',
+  encodeDerivative: (pixels: Uint8Array, width: number, height: number, quality: number) => Promise<Buffer>
+): Promise<GeneratedDerivativesResult> {
+  const cardFit = computeFitDimensions(decoded.width, decoded.height, 1200);
+  const thumbFit = computeFitDimensions(decoded.width, decoded.height, 400);
+  const cardPixels = resizeRgbaBilinear(
+    decoded.data,
+    decoded.width,
+    decoded.height,
+    cardFit.width,
+    cardFit.height
+  );
+  const thumbPixels = resizeRgbaBilinear(
+    decoded.data,
+    decoded.width,
+    decoded.height,
+    thumbFit.width,
+    thumbFit.height
+  );
+  const [cardBytes, thumbBytes] = await withProcessingTimeout(
+    Promise.all([
+      encodeDerivative(cardPixels, cardFit.width, cardFit.height, 84),
+      encodeDerivative(thumbPixels, thumbFit.width, thumbFit.height, 78),
+    ]),
+    `${mime} encode`
+  );
+
+  return {
+    strippedMetadataBytes,
+    sourceWidth: decoded.width,
+    sourceHeight: decoded.height,
+    card: {
+      bytes: cardBytes,
+      width: cardFit.width,
+      height: cardFit.height,
+      mime,
+    },
+    thumb: {
+      bytes: thumbBytes,
+      width: thumbFit.width,
+      height: thumbFit.height,
+      mime,
+    },
+  };
+}
+
 /**
  * Generates clean CARD (max 1200px) and THUMBNAIL (max 400px) sanitized pixel derivatives.
- * Re-encodes PNG, JPEG, and WebP pixels cleanly via bilinear downscaling; enforces bounds and
- * strips EXIF/XMP metadata across all supported formats.
+ * Re-encodes PNG (WASM libpng via @jsquash/png), JPEG, and WebP (WASM libwebp via @jsquash/webp)
+ * cleanly via bilinear downscaling; enforces bounds, timeouts, and strips EXIF/XMP metadata.
  */
 export async function generateSanitizedDerivatives(
   buf: Buffer,
   mime: 'image/png' | 'image/jpeg' | 'image/webp'
 ): Promise<GeneratedDerivativesResult> {
   const sanitized = processAndStripImageMetadata(buf, mime);
-  const srcW = sanitized.width ?? 800;
-  const srcH = sanitized.height ?? 600;
-  validateDimensionBounds(srcW, srcH);
-
-  const cardTarget = computeFitDimensions(srcW, srcH, 1200);
-  const thumbTarget = computeFitDimensions(srcW, srcH, 400);
 
   if (mime === 'image/png') {
-    const decoded = decodePngToRgba(sanitized.bytes);
-    if (!decoded) {
-      throw new Error('Uploaded PNG image stream could not be decoded safely.');
-    }
-    const cardPixels = resizeRgbaBilinear(
-      decoded.rgba,
-      decoded.width,
-      decoded.height,
-      cardTarget.width,
-      cardTarget.height
+    const png = await getPngCodecs();
+    const decoded = assertValidDecodedImage(
+      await withProcessingTimeout(png.decode(toArrayBufferViewCopy(sanitized.bytes)), 'image/png decode'),
+      'PNG'
     );
-    const thumbPixels = resizeRgbaBilinear(
-      decoded.rgba,
-      decoded.width,
-      decoded.height,
-      thumbTarget.width,
-      thumbTarget.height
+    return buildDerivativesFromRgba(decoded, sanitized.strippedMetadataBytes, 'image/png', async (pixels, width, height) =>
+      Buffer.from(
+        await png.encode({
+          data: new Uint8ClampedArray(pixels),
+          width,
+          height,
+          colorSpace: 'srgb',
+        } as ImageData)
+      )
     );
-    return {
-      strippedMetadataBytes: sanitized.strippedMetadataBytes,
-      sourceWidth: decoded.width,
-      sourceHeight: decoded.height,
-      card: {
-        bytes: encodeCleanPngRgba(cardPixels, cardTarget.width, cardTarget.height),
-        width: cardTarget.width,
-        height: cardTarget.height,
-        mime: 'image/png',
-      },
-      thumb: {
-        bytes: encodeCleanPngRgba(thumbPixels, thumbTarget.width, thumbTarget.height),
-        width: thumbTarget.width,
-        height: thumbTarget.height,
-        mime: 'image/png',
-      },
-    };
   }
 
   if (mime === 'image/jpeg') {
-    const decoded = jpeg.decode(sanitized.bytes, {
-      useTArray: true,
-      formatAsRGBA: true,
-      maxResolutionInMP: 16,
-      maxMemoryUsageInMB: 64,
-    });
-    validateDimensionBounds(decoded.width, decoded.height);
-    const cFit = computeFitDimensions(decoded.width, decoded.height, 1200);
-    const tFit = computeFitDimensions(decoded.width, decoded.height, 400);
-    const cardPixels = resizeRgbaBilinear(
-      decoded.data,
-      decoded.width,
-      decoded.height,
-      cFit.width,
-      cFit.height
+    const decoded = assertValidDecodedImage(
+      await withProcessingTimeout(
+        Promise.resolve().then(() =>
+          jpeg.decode(sanitized.bytes, {
+            useTArray: true,
+            formatAsRGBA: true,
+            maxResolutionInMP: 16,
+            maxMemoryUsageInMB: 64,
+          })
+        ),
+        'image/jpeg decode'
+      ),
+      'JPEG'
     );
-    const thumbPixels = resizeRgbaBilinear(
-      decoded.data,
-      decoded.width,
-      decoded.height,
-      tFit.width,
-      tFit.height
+    return buildDerivativesFromRgba(
+      decoded,
+      sanitized.strippedMetadataBytes,
+      'image/jpeg',
+      async (pixels, width, height, quality) =>
+        Buffer.from(jpeg.encode({ data: Buffer.from(pixels), width, height }, quality).data)
     );
-    const cardEnc = jpeg.encode(
-      { data: Buffer.from(cardPixels), width: cFit.width, height: cFit.height },
-      84
-    );
-    const thumbEnc = jpeg.encode(
-      { data: Buffer.from(thumbPixels), width: tFit.width, height: tFit.height },
-      78
-    );
-    return {
-      strippedMetadataBytes: sanitized.strippedMetadataBytes,
-      sourceWidth: decoded.width,
-      sourceHeight: decoded.height,
-      card: {
-        bytes: Buffer.from(cardEnc.data),
-        width: cFit.width,
-        height: cFit.height,
-        mime: 'image/jpeg',
-      },
-      thumb: {
-        bytes: Buffer.from(thumbEnc.data),
-        width: tFit.width,
-        height: tFit.height,
-        mime: 'image/jpeg',
-      },
-    };
   }
 
-  // WebP: decode via WASM libwebp, validate decoded pixel bounds, bilinear resize & cleanly re-encode
   const webp = await getWebpCodecs();
-  const decodedWebp = await webp.decode(toArrayBufferViewCopy(sanitized.bytes));
-  if (
-    !decodedWebp ||
-    decodedWebp.width < 1 ||
-    decodedWebp.height < 1 ||
-    decodedWebp.data.length !== decodedWebp.width * decodedWebp.height * 4
-  ) {
-    throw new Error('Uploaded WebP image stream could not be decoded safely.');
-  }
-  validateDimensionBounds(decodedWebp.width, decodedWebp.height);
-
-  const wCardFit = computeFitDimensions(decodedWebp.width, decodedWebp.height, 1200);
-  const wThumbFit = computeFitDimensions(decodedWebp.width, decodedWebp.height, 400);
-  const wCardPixels = resizeRgbaBilinear(
-    decodedWebp.data,
-    decodedWebp.width,
-    decodedWebp.height,
-    wCardFit.width,
-    wCardFit.height
+  const decodedWebp = assertValidDecodedImage(
+    await withProcessingTimeout(webp.decode(toArrayBufferViewCopy(sanitized.bytes)), 'image/webp decode'),
+    'WebP'
   );
-  const wThumbPixels = resizeRgbaBilinear(
-    decodedWebp.data,
-    decodedWebp.width,
-    decodedWebp.height,
-    wThumbFit.width,
-    wThumbFit.height
+  return buildDerivativesFromRgba(
+    decodedWebp,
+    sanitized.strippedMetadataBytes,
+    'image/webp',
+    async (pixels, width, height, quality) =>
+      Buffer.from(
+        await webp.encode(
+          {
+            data: new Uint8ClampedArray(pixels),
+            width,
+            height,
+            colorSpace: 'srgb',
+          } as ImageData,
+          { quality }
+        )
+      )
   );
-  const cardWebpBuf = Buffer.from(
-    await webp.encode(
-      {
-        data: new Uint8ClampedArray(wCardPixels),
-        width: wCardFit.width,
-        height: wCardFit.height,
-        colorSpace: 'srgb',
-      } as ImageData,
-      { quality: 84 }
-    )
-  );
-  const thumbWebpBuf = Buffer.from(
-    await webp.encode(
-      {
-        data: new Uint8ClampedArray(wThumbPixels),
-        width: wThumbFit.width,
-        height: wThumbFit.height,
-        colorSpace: 'srgb',
-      } as ImageData,
-      { quality: 78 }
-    )
-  );
-
-  return {
-    strippedMetadataBytes: sanitized.strippedMetadataBytes,
-    sourceWidth: decodedWebp.width,
-    sourceHeight: decodedWebp.height,
-    card: {
-      bytes: cardWebpBuf,
-      width: wCardFit.width,
-      height: wCardFit.height,
-      mime: 'image/webp',
-    },
-    thumb: {
-      bytes: thumbWebpBuf,
-      width: wThumbFit.width,
-      height: wThumbFit.height,
-      mime: 'image/webp',
-    },
-  };
 }

@@ -13,7 +13,7 @@ import {
 } from '../../src/lib/integrations/image-processor';
 import { scanBufferWithClamAv } from '../../src/lib/integrations/clamav';
 import { sendSmtpMail } from '../../src/lib/integrations/smtp';
-import { checkRateLimitDistributed } from '../../src/lib/rate-limit';
+import { checkRateLimitDistributed, extractClientIp } from '../../src/lib/rate-limit';
 import { claimRedisKeyOnce } from '../../src/lib/integrations/redis-rate-limit';
 import {
   deletePrivateObject,
@@ -883,10 +883,194 @@ describe('Isolated External Integration Adapters (Protocol & Fail-Closed Verific
       // One-time callback tx consumption rejects exact state+nonce replay
       assert.equal(await consumeOidcTransactionOnce({ state: 'st-once', nonce: 'nn-once', exp: Date.now() + 60_000 }), true);
       assert.equal(await consumeOidcTransactionOnce({ state: 'st-once', nonce: 'nn-once', exp: Date.now() + 60_000 }), false);
+
+      // F-04: In production mode, OIDC transaction replay protection MUST fail closed (503) if Redis is unavailable/disabled
+      const prevNodeEnv = process.env.NODE_ENV;
+      const prevRateBackend = process.env.RATE_LIMIT_BACKEND;
+      const prevSessSecret = process.env.SESSION_SECRET;
+      const prevCsrfSecret = process.env.CSRF_SECRET;
+      try {
+        (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+        process.env.RATE_LIMIT_BACKEND = 'memory';
+        process.env.SESSION_SECRET = 'test-prod-session-secret-minimum-32-chars-01';
+        process.env.CSRF_SECRET = 'test-prod-csrf-secret-minimum-32-chars-02';
+        await assert.rejects(
+          () => consumeOidcTransactionOnce({ state: 'st-prod', nonce: 'nn-prod', exp: Date.now() + 60_000 }),
+          (err: unknown) => err instanceof Error && err.message.includes('requires Redis in production')
+        );
+      } finally {
+        if (prevNodeEnv === undefined) delete (process.env as Record<string, string | undefined>).NODE_ENV;
+        else (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+        if (prevRateBackend === undefined) delete process.env.RATE_LIMIT_BACKEND;
+        else process.env.RATE_LIMIT_BACKEND = prevRateBackend;
+        if (prevSessSecret === undefined) delete process.env.SESSION_SECRET;
+        else process.env.SESSION_SECRET = prevSessSecret;
+        if (prevCsrfSecret === undefined) delete process.env.CSRF_SECRET;
+        else process.env.CSRF_SECRET = prevCsrfSecret;
+      }
     } finally {
       globalThis.fetch = origFetch;
       clearOidcJwksCache();
       clearConsumedOidcTxMemoryForTests();
     }
+  });
+
+  it('peels right-to-left proxy hops, validates TRUSTED_PROXY_CIDRS, and rejects spoofed/malformed XFF chains (F-01)', () => {
+    const envKeys = ['TRUSTED_PROXY', 'TRUSTED_PROXY_HOPS', 'TRUSTED_PROXY_HEADER', 'TRUSTED_PROXY_CIDRS'] as const;
+    const prev = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+
+    try {
+      // Unconfigured proxy: ignore all XFF / x-real-ip headers cleanly
+      delete process.env.TRUSTED_PROXY;
+      assert.equal(
+        extractClientIp(
+          new NextRequest(new URL('http://localhost:3000/api/v1/auth/login'), {
+            headers: { 'x-forwarded-for': '8.8.8.8, 1.1.1.1', 'x-real-ip': '9.9.9.9' },
+          })
+        ),
+        'direct_unattributed'
+      );
+
+      // Single-hop trusted proxy peels rightmost valid IP, ignoring leftmost spoofed IP
+      process.env.TRUSTED_PROXY = 'true';
+      process.env.TRUSTED_PROXY_HOPS = '1';
+      process.env.TRUSTED_PROXY_HEADER = 'x-forwarded-for';
+      delete process.env.TRUSTED_PROXY_CIDRS;
+      assert.equal(
+        extractClientIp(
+          new NextRequest(new URL('http://localhost:3000/api/v1/auth/login'), {
+            headers: { 'x-forwarded-for': '203.0.113.1, 198.51.100.77' },
+          })
+        ),
+        '198.51.100.77'
+      );
+
+      // Two-hop trusted proxy peels 2 hops from the right; handles IPv6 bracket+port normalization
+      process.env.TRUSTED_PROXY_HOPS = '2';
+      assert.equal(
+        extractClientIp(
+          new NextRequest(new URL('http://localhost:3000/api/v1/auth/login'), {
+            headers: { 'x-forwarded-for': 'garbage_host, [2001:db8::42]:443, ::ffff:10.10.1.8' },
+          })
+        ),
+        '2001:db8::42'
+      );
+
+      // TRUSTED_PROXY_CIDRS fails closed if immediate TCP peer IP is missing or outside allowed CIDR
+      process.env.TRUSTED_PROXY_HOPS = '1';
+      process.env.TRUSTED_PROXY_CIDRS = '10.0.0.0/8,172.16.0.0/12';
+      const untrustedPeerReq = new NextRequest(new URL('http://localhost:3000/api/v1/auth/login'), {
+        headers: { 'x-forwarded-for': '203.0.113.55' },
+      });
+      Object.assign(untrustedPeerReq, { ip: '198.51.100.250' });
+      assert.equal(extractClientIp(untrustedPeerReq), '198.51.100.250');
+
+      const trustedPeerReq = new NextRequest(new URL('http://localhost:3000/api/v1/auth/login'), {
+        headers: { 'x-forwarded-for': '203.0.113.55' },
+      });
+      Object.assign(trustedPeerReq, { ip: '10.24.0.9' });
+      assert.equal(extractClientIp(trustedPeerReq), '203.0.113.55');
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('rejects malformed PNG/JPEG/WebP corpus and survives 250-input deterministic fuzz campaign within memory/time bounds (F-02)', async () => {
+    // 1. Deterministic malformed corpus (truncated, missing IEND, non-IHDR first, 5000px bomb, size header lie)
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const validPngTiny = Buffer.from(
+      '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8ffff3f0005fe02fea73581840000000049454e44ae426082',
+      'hex'
+    );
+    const badChunkLenPng = Buffer.concat([pngSig, Buffer.from('0fffffff49484452', 'hex'), Buffer.alloc(40)]);
+    const textBeforeIhdrPng = Buffer.concat([
+      pngSig,
+      Buffer.from('00000002744558746162', 'hex'),
+      Buffer.alloc(4),
+      validPngTiny.subarray(8),
+    ]);
+    const bomb5000Png = Buffer.from(validPngTiny);
+    bomb5000Png.writeUInt32BE(5000, 16);
+
+    const malformedCorpus: Array<{ label: string; buf: Buffer; mime: 'image/png' | 'image/jpeg' | 'image/webp' }> = [
+      { label: 'empty PNG', buf: Buffer.alloc(0), mime: 'image/png' },
+      { label: 'truncated PNG', buf: validPngTiny.subarray(0, 20), mime: 'image/png' },
+      { label: 'huge chunk length PNG', buf: badChunkLenPng, mime: 'image/png' },
+      { label: 'non-IHDR first chunk PNG', buf: textBeforeIhdrPng, mime: 'image/png' },
+      { label: '5000px IHDR bomb PNG', buf: bomb5000Png, mime: 'image/png' },
+      { label: 'corrupt JPEG SOI only', buf: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), mime: 'image/jpeg' },
+      { label: 'truncated WEBP RIFF', buf: Buffer.from('52494646100000005745425056503820', 'hex'), mime: 'image/webp' },
+    ];
+
+    for (const sample of malformedCorpus) {
+      await assert.rejects(
+        () => generateSanitizedDerivatives(sample.buf, sample.mime),
+        Error,
+        `Malformed corpus should reject: ${sample.label}`
+      );
+    }
+
+    // 2. Also verify WASM PNG pipeline handles valid PNG resizing + strips tEXt cleanly
+    const pngRes = await generateSanitizedDerivatives(validPngTiny, 'image/png');
+    assert.equal(pngRes.sourceWidth, 1);
+    assert.equal(pngRes.sourceHeight, 1);
+    assert.equal(pngRes.card.bytes.subarray(0, 8).equals(pngSig), true);
+
+    // 3. Seeded deterministic PRNG fuzz campaign: 250 mutated payloads across PNG/JPEG/WebP
+    const baseJpeg = Buffer.from(
+      jpeg.encode({ data: Buffer.from([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]), width: 2, height: 2 }, 70).data
+    );
+    const seedWebp = await generateSanitizedDerivatives(validPngTiny, 'image/png');
+    const seeds: Array<{ buf: Buffer; mime: 'image/png' | 'image/jpeg' | 'image/webp' }> = [
+      { buf: seedWebp.card.bytes, mime: 'image/png' },
+      { buf: baseJpeg, mime: 'image/jpeg' },
+      {
+        buf: Buffer.from('52494646240000005745425056503820180000003001009d012a0100010002003425a400037000feffff0000', 'hex'),
+        mime: 'image/webp',
+      },
+    ];
+
+    let state = 0x5f3759df;
+    const nextRand = () => {
+      state = (state ^ (state << 13)) >>> 0;
+      state = (state ^ (state >>> 17)) >>> 0;
+      state = (state ^ (state << 5)) >>> 0;
+      return state;
+    };
+
+    const startRss = process.memoryUsage().rss;
+    const t0 = Date.now();
+    let handledCount = 0;
+    let rejectedCount = 0;
+
+    for (let i = 0; i < 250; i++) {
+      const base = seeds[i % seeds.length]!;
+      const mutated = Buffer.from(base.buf);
+      const mutations = 1 + (nextRand() % 4);
+      for (let m = 0; m < mutations; m++) {
+        const idx = nextRand() % mutated.length;
+        mutated[idx] = nextRand() & 0xff;
+      }
+      const sliced = i % 7 === 0 ? mutated.subarray(0, Math.max(1, nextRand() % mutated.length)) : mutated;
+      try {
+        await generateSanitizedDerivatives(sliced, base.mime);
+        handledCount++;
+      } catch (err) {
+        assert.ok(err instanceof Error);
+        rejectedCount++;
+      }
+    }
+
+    const elapsedMs = Date.now() - t0;
+    const rssDeltaMb = (process.memoryUsage().rss - startRss) / (1024 * 1024);
+    assert.equal(handledCount + rejectedCount, 250);
+    assert.ok(elapsedMs < 20_000, `250-input image fuzz took too long: ${elapsedMs}ms`);
+    assert.ok(rssDeltaMb < 384, `250-input image fuzz RSS delta too high: ${rssDeltaMb.toFixed(1)}MB`);
+    console.info(
+      `[fuzz-image-processor] seed=0x5f3759df iterations=250 passed=${handledCount} rejected=${rejectedCount} elapsedMs=${elapsedMs} rssDeltaMb=${rssDeltaMb.toFixed(2)}`
+    );
   });
 });

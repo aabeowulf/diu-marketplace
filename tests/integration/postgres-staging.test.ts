@@ -77,15 +77,63 @@ describe('PostgreSQL 16 Staging Schema, Constraints, Transactions & Recovery', (
       assert.ok(tableSet.has(tbl), `Missing PostgreSQL table: ${tbl}`);
     }
 
-    const partialIndexes = await db.$queryRaw<Array<{ indexname: string }>>`
-      SELECT indexname::text AS indexname FROM pg_indexes WHERE schemaname = 'public' AND indexdef LIKE '%WHERE%'
+    const partialIndexes = await db.$queryRaw<Array<{ indexname: string; indexdef: string }>>`
+      SELECT indexname::text AS indexname, indexdef::text AS indexdef
+      FROM pg_indexes
+      WHERE schemaname = 'public' AND indexdef LIKE '%WHERE%'
     `;
-    assert.ok(partialIndexes.length >= 6, 'Expected partial unique indexes from migration 0002');
+    const partialIndexMap = new Map(partialIndexes.map((r) => [r.indexname, r.indexdef]));
+    const expectedPartialIndexes = [
+      'uq_account_email_primary_verified',
+      'uq_eligibility_case_current',
+      'uq_eligibility_case_open_recheck',
+      'uq_shop_membership_active_owner_per_shop',
+      'uq_shop_membership_active_owner_per_account',
+      'uq_shop_membership_active_account_shop',
+      'uq_shop_invitation_pending_account',
+      'uq_shop_slug_history_current',
+      'uq_product_revision_pending',
+      'uq_product_media_primary',
+      'uq_admin_role_assignment_active',
+      'uq_provisional_ownership_transfer_pending',
+    ];
+    for (const idxName of expectedPartialIndexes) {
+      assert.ok(partialIndexMap.has(idxName), `Missing expected partial unique index: ${idxName}`);
+    }
 
-    const checkConstraints = await db.$queryRaw<Array<{ conname: string }>>`
-      SELECT conname::text AS conname FROM pg_constraint WHERE contype = 'c'
+    const policyNullsDistinctIdx = await db.$queryRaw<Array<{ indexname: string; indexdef: string }>>`
+      SELECT indexname::text AS indexname, indexdef::text AS indexdef
+      FROM pg_indexes
+      WHERE schemaname = 'public'
+        AND indexname = 'platform_policy_policy_key_scope_type_scope_id_version_key'
     `;
-    assert.ok(checkConstraints.length >= 10, 'Expected DATA-* CHECK constraints from migration 0002');
+    assert.equal(policyNullsDistinctIdx.length, 1, 'Expected NULLS NOT DISTINCT policy scope index from migration 0003');
+    assert.match(policyNullsDistinctIdx[0]!.indexdef.toUpperCase(), /NULLS NOT DISTINCT/);
+
+    const checkConstraints = await db.$queryRaw<Array<{ conname: string; condef: string }>>`
+      SELECT c.conname::text AS conname, pg_get_constraintdef(c.oid)::text AS condef
+      FROM pg_constraint c
+      JOIN pg_namespace n ON n.oid = c.connamespace
+      WHERE c.contype = 'c' AND n.nspname = 'public'
+    `;
+    const checkMap = new Map(checkConstraints.map((r) => [r.conname, r.condef]));
+    const expectedChecks = [
+      'chk_product_price_mode',
+      'chk_product_variant_price_positive',
+      'chk_media_asset_size_positive',
+      'chk_media_derivative_size_positive',
+      'chk_moderation_report_exactly_one_target',
+      'chk_moderation_case_exactly_one_target',
+      'chk_analytics_event_shape',
+      'chk_shop_daily_aggregate_non_negative',
+      'chk_product_daily_aggregate_non_negative',
+      'chk_job_execution_attempt_non_negative',
+    ];
+    for (const checkName of expectedChecks) {
+      assert.ok(checkMap.has(checkName), `Missing expected CHECK constraint: ${checkName}`);
+    }
+    assert.match(checkMap.get('chk_product_price_mode')!, /NaN/i);
+    assert.match(checkMap.get('chk_product_variant_price_positive')!, /NaN/i);
   });
 
   it('enforces database CHECK constraints and atomic transaction rollback on failure', async () => {

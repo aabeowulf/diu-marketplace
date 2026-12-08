@@ -22,10 +22,12 @@
     "test:adapters": "tsx --test tests/integration/adapters.test.ts",
     "test:e2e": "playwright test",
     "worker:outbox": "node scripts/worker-run.mjs",
-    "verify:prod-env": "tsx scripts/verify-prod-env.ts"
+    "verify:prod-env": "tsx scripts/verify-prod-env.ts",
+    "verify:openapi": "tsx scripts/check-openapi-drift.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.15",
+    "@jsquash/png": "^3.1.1",
     "@jsquash/webp": "^1.5.0",
     "@prisma/adapter-pg": "6.19.3",
     "@prisma/client": "6.19.3",

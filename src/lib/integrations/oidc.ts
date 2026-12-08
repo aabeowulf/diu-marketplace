@@ -96,6 +96,15 @@ export async function consumeOidcTransactionOnce(
     }
   }
 
+  if (cfg.nodeEnv === 'production') {
+    throw new ApiException({
+      status: 503,
+      code: 'INTERNAL_ERROR',
+      message: 'OIDC transaction replay protection requires Redis in production.',
+      retryable: true,
+    });
+  }
+
   const now = Date.now();
   for (const [k, expiresAt] of consumedOidcTxMemory.entries()) {
     if (expiresAt <= now) consumedOidcTxMemory.delete(k);

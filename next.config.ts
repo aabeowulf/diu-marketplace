@@ -10,7 +10,13 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
-  serverExternalPackages: ['@electric-sql/pglite', 'pg', '@jsquash/webp', 'wasm-feature-detect'],
+  serverExternalPackages: [
+    '@electric-sql/pglite',
+    'pg',
+    '@jsquash/png',
+    '@jsquash/webp',
+    'wasm-feature-detect',
+  ],
   async headers() {
     return [
       {

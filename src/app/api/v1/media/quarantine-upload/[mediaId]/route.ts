@@ -8,6 +8,57 @@ import { ApiException } from '@/lib/errors';
 import { verifyUploadToken } from '@/domain/media/pipeline';
 import { putPrivateObject } from '@/lib/integrations/storage';
 
+async function readBodyWithByteLimit(req: NextRequest, maxBytes: number): Promise<Buffer> {
+  const contentLengthHeader = req.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const declaredLength = Number(contentLengthHeader.trim());
+    if (!Number.isFinite(declaredLength) || declaredLength < 0) {
+      throw new ApiException({
+        status: 400,
+        code: 'BAD_REQUEST',
+        message: 'Invalid Content-Length header.',
+      });
+    }
+    if (declaredLength > maxBytes) {
+      throw new ApiException({
+        status: 413,
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Upload exceeds maximum file size.',
+      });
+    }
+  }
+
+  if (!req.body) {
+    return Buffer.alloc(0);
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel('Upload exceeds maximum file size.').catch(() => {});
+        throw new ApiException({
+          status: 413,
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Upload exceeds maximum file size.',
+        });
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return Buffer.concat(chunks, totalBytes);
+}
+
 /**
  * PUT /api/v1/media/quarantine-upload/{mediaId}
  * Isolated private quarantine upload sink (substitutes external S3 presigned PUT locally).
@@ -57,13 +108,10 @@ export async function PUT(
       }
     }
 
-    const buf = Buffer.from(await req.arrayBuffer());
     const cfg = getConfig();
+    const buf = await readBodyWithByteLimit(req, cfg.mediaMaxUploadBytes);
     if (buf.length === 0) {
       throw new ApiException({ status: 400, code: 'BAD_REQUEST', message: 'Empty upload payload.' });
-    }
-    if (buf.length > cfg.mediaMaxUploadBytes) {
-      throw new ApiException({ status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'Upload exceeds maximum file size.' });
     }
 
     const actualSha = sha256Hex(buf);

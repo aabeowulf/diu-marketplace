@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { ensurePgliteMigrated, getDb } from '../../lib/db';
 import { getConfig } from '../../lib/env';
+import { ApiException } from '../../lib/errors';
 import { logEvent } from '../../lib/logger';
 import { sendSmtpMail } from '../../lib/integrations/smtp';
 
@@ -9,6 +10,56 @@ import { sendSmtpMail } from '../../lib/integrations/smtp';
  * WF-13: Transactional Outbox & Idempotent Background Job Pipeline
  * Also executes WF-09 notification dispatch & WF-10 daily analytics aggregation.
  */
+
+export interface OutboxRetryPolicy {
+  maxAttempts: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+  jitterRatio: number;
+  staleLockMs: number;
+}
+
+function parseBoundedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const n = raw ? Number.parseInt(raw, 10) : fallback;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(n, min), max);
+}
+
+export function getOutboxRetryPolicy(): OutboxRetryPolicy {
+  const maxAttempts = parseBoundedInt(process.env.OUTBOX_MAX_ATTEMPTS, 3, 1, 20);
+  const baseDelayMs = parseBoundedInt(process.env.OUTBOX_RETRY_BASE_MS, 5_000, 0, 3_600_000);
+  const maxDelayMs = parseBoundedInt(process.env.OUTBOX_RETRY_MAX_MS, 300_000, baseDelayMs, 86_400_000);
+  const rawJitter = process.env.OUTBOX_JITTER_RATIO ? Number(process.env.OUTBOX_JITTER_RATIO) : 0.25;
+  const jitterRatio = Number.isFinite(rawJitter) ? Math.min(Math.max(rawJitter, 0), 0.5) : 0.25;
+  const staleLockMs = parseBoundedInt(process.env.OUTBOX_STALE_LOCK_MS, 300_000, 1_000, 3_600_000);
+  return { maxAttempts, baseDelayMs, maxDelayMs, jitterRatio, staleLockMs };
+}
+
+export function isPermanentOutboxError(err: unknown): boolean {
+  if (err instanceof ApiException) {
+    return !err.retryable && err.status >= 400 && err.status < 500;
+  }
+  if (err instanceof SyntaxError || err instanceof TypeError) {
+    return true;
+  }
+  if (err instanceof Error) {
+    return err.name === 'PermanentOutboxError' || err.message.startsWith('PERMANENT:');
+  }
+  return false;
+}
+
+export function computeNextRetryAt(
+  attemptNum: number,
+  policy: OutboxRetryPolicy = getOutboxRetryPolicy(),
+  now: Date = new Date(),
+  randomFn: () => number = () => crypto.randomInt(0, 10_000) / 10_000
+): Date {
+  const cycleAttempt = ((Math.max(1, attemptNum) - 1) % policy.maxAttempts) + 1;
+  const expDelay = Math.min(policy.maxDelayMs, policy.baseDelayMs * 2 ** (cycleAttempt - 1));
+  const boundedRandom = Math.min(Math.max(randomFn(), 0), 1);
+  const jitterMs = Math.round(expDelay * policy.jitterRatio * boundedRandom);
+  return new Date(now.getTime() + expDelay + jitterMs);
+}
 
 export async function enqueueOutboxEvent(
   tx: Prisma.TransactionClient,
@@ -50,22 +101,33 @@ export async function processPendingOutboxBatch(limit = 25): Promise<{
 }> {
   await ensurePgliteMigrated();
   const db = getDb();
+  const policy = getOutboxRetryPolicy();
+  const staleCutoff = new Date(Date.now() - policy.staleLockMs);
 
-  // Atomically claim PENDING outbox rows with row-level locks so concurrent workers never race
+  // Atomically claim eligible PENDING outbox rows whose JobExecution schedule is due
+  // or whose prior RUNNING lock went stale; use FOR UPDATE OF o SKIP LOCKED for concurrency.
   const claimed = await db.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<
       Array<{ id: string; event_key: string; event_type: string; payload_minimal: Prisma.JsonValue }>
     >`
-      SELECT id, event_key, event_type, payload_minimal
-      FROM outbox_event
-      WHERE delivery_status = 'PENDING'
-      ORDER BY created_at ASC
+      SELECT o.id, o.event_key, o.event_type, o.payload_minimal
+      FROM outbox_event o
+      LEFT JOIN job_execution j ON j.idempotency_key = ('outbox:' || o.event_key)
+      WHERE o.delivery_status = 'PENDING'
+        AND (
+          j.id IS NULL
+          OR j.job_status = 'SUCCEEDED'
+          OR (j.job_status IN ('QUEUED', 'RETRY_WAIT') AND j.scheduled_at <= NOW())
+          OR (j.job_status = 'RUNNING' AND j.started_at IS NOT NULL AND j.started_at <= ${staleCutoff})
+        )
+      ORDER BY o.created_at ASC
       LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
+      FOR UPDATE OF o SKIP LOCKED
     `;
 
     const work: ClaimedOutboxWork[] = [];
     const now = new Date();
+    const claimStaleCutoff = new Date(now.getTime() - policy.staleLockMs);
 
     for (const row of rows) {
       const idempotencyKey = `outbox:${row.event_key}`;
@@ -79,7 +141,29 @@ export async function processPendingOutboxBatch(limit = 25): Promise<{
         continue;
       }
 
-      if (existingJob?.jobStatus === 'RUNNING' || existingJob?.jobStatus === 'DEAD_LETTERED') {
+      if (existingJob?.jobStatus === 'DEAD_LETTERED') {
+        continue;
+      }
+
+      if (existingJob?.jobStatus === 'RUNNING') {
+        if (!existingJob.startedAt || existingJob.startedAt.getTime() > claimStaleCutoff.getTime()) {
+          continue;
+        }
+        await tx.jobExecutionAttempt.updateMany({
+          where: { jobExecutionId: existingJob.id, attemptStatus: 'STARTED' },
+          data: {
+            attemptStatus: 'FAILED',
+            finishedAt: now,
+            errorCode: 'STALE_WORKER_TIMEOUT',
+          },
+        });
+      }
+
+      if (
+        existingJob &&
+        (existingJob.jobStatus === 'QUEUED' || existingJob.jobStatus === 'RETRY_WAIT') &&
+        existingJob.scheduledAt > now
+      ) {
         continue;
       }
 
@@ -96,6 +180,7 @@ export async function processPendingOutboxBatch(limit = 25): Promise<{
               idempotencyKey,
               jobStatus: 'RUNNING',
               attemptCount: 1,
+              scheduledAt: now,
               startedAt: now,
             },
           });
@@ -146,17 +231,25 @@ export async function processPendingOutboxBatch(limit = 25): Promise<{
       });
       succeeded++;
     } catch (err) {
-      // Every 3rd attempt in a dispatch/replay cycle transitions to DEAD_LETTERED while preserving monotonic attemptNumber
-      const nextStatus = item.attemptNum % 3 === 0 ? 'DEAD_LETTERED' : 'RETRY_WAIT';
+      const permanent = isPermanentOutboxError(err);
+      const nextStatus =
+        permanent || item.attemptNum % policy.maxAttempts === 0 ? 'DEAD_LETTERED' : 'RETRY_WAIT';
       const errCode = err instanceof Error ? err.name.slice(0, 80) : 'WORKER_ERROR';
+      const finishedAt = new Date();
+      const nextScheduledAt =
+        nextStatus === 'RETRY_WAIT' ? computeNextRetryAt(item.attemptNum, policy, finishedAt) : finishedAt;
       await db.$transaction(async (tx) => {
         await tx.jobExecutionAttempt.update({
           where: { id: item.attemptId },
-          data: { attemptStatus: 'FAILED', finishedAt: new Date(), errorCode: errCode },
+          data: { attemptStatus: 'FAILED', finishedAt, errorCode: errCode },
         });
         await tx.jobExecution.update({
           where: { id: item.jobId },
-          data: { jobStatus: nextStatus, lastErrorCode: errCode },
+          data: {
+            jobStatus: nextStatus,
+            lastErrorCode: errCode,
+            scheduledAt: nextScheduledAt,
+          },
         });
         if (nextStatus === 'DEAD_LETTERED') {
           await tx.outboxEvent.update({

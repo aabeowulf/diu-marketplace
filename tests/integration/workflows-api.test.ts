@@ -57,6 +57,7 @@ import { POST as acceptTransferPost } from '../../src/app/api/v1/shops/[shopId]/
 import { POST as requestDeletionPost } from '../../src/app/api/v1/shops/[shopId]/deletion-requests/route';
 import { POST as restoreShopPost } from '../../src/app/api/v1/shops/[shopId]/restore/route';
 import { GET as myNotificationsGet } from '../../src/app/api/v1/me/notifications/route';
+import { GET as adminRolesGet } from '../../src/app/api/v1/admin/roles/route';
 
 function makeJsonReq(
   url: string,
@@ -1538,6 +1539,351 @@ describe('End-to-End API & Database Workflows (PostgreSQL / PGlite)', () => {
       else process.env.DIU_OIDC_CLIENT_SECRET = prevOidc.secret;
       if (prevOidc.redirect === undefined) delete process.env.DIU_OIDC_REDIRECT_URI;
       else process.env.DIU_OIDC_REDIRECT_URI = prevOidc.redirect;
+    }
+  });
+
+  it('enforces streaming upload limit, outbox backoff/recovery, admin roles RBAC, public cache headers, and IP rate limits (F-01/F-03/F-07/F-08/F-11)', async () => {
+    const db = getDb();
+    const seedPassword = process.env.SEED_DEV_PASSWORD ?? 'DiuMarket@2026!';
+
+    // Sign in Rafiq (eligible shop owner) and Platform Steward (admin)
+    const ownerRes = await loginPost(
+      makeJsonReq('/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: 'rafiq.cse@diu.edu.bd', password: seedPassword, clientType: 'NATIVE' },
+      })
+    );
+    assert.equal(ownerRes.status, 200);
+    const ownerToken = (await ownerRes.json()).data.bearerToken as string;
+
+    let auditorAccId = '';
+    const prevStub = process.env.ALLOW_DEV_MFA_STUB;
+    process.env.ALLOW_DEV_MFA_STUB = 'true';
+    try {
+      const adminRes = await loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: 'admin.demo@diu.edu.bd', password: seedPassword, clientType: 'NATIVE', totpCode: '123456' },
+        })
+      );
+      assert.equal(adminRes.status, 200);
+      const adminToken = (await adminRes.json()).data.bearerToken as string;
+
+      // 1. F-08: AUDITOR-only admin gets 403 on /api/v1/admin/roles while CONFIGURATION_ADMIN gets 200
+      const rolesOkRes = await adminRolesGet(makeJsonReq('/api/v1/admin/roles', { bearer: adminToken }));
+      assert.equal(rolesOkRes.status, 200);
+
+      const auditorEmail = `auditor.only.${runId}@diu.edu.bd`;
+      const regAud = await registerPost(
+        makeJsonReq('/api/v1/auth/register', {
+          method: 'POST',
+          body: { displayName: 'Auditor Only', email: auditorEmail, password: 'StrongPassword#2026' },
+        })
+      );
+      assert.equal(regAud.status, 201);
+      auditorAccId = (await regAud.json()).data.account.id as string;
+      const auditorRole = await db.adminRole.findUniqueOrThrow({ where: { roleKey: 'AUDITOR' } });
+      await db.accountLocalCredential.update({ where: { accountId: auditorAccId }, data: { mfaEnabled: true } });
+      await db.adminRoleAssignment.create({
+        data: { accountId: auditorAccId, adminRoleId: auditorRole.id, assignedByAccountId: auditorAccId },
+      });
+      const audLogin = await loginPost(
+        makeJsonReq('/api/v1/auth/login', {
+          method: 'POST',
+          body: { email: auditorEmail, password: 'StrongPassword#2026', clientType: 'NATIVE', totpCode: '123456' },
+        })
+      );
+      assert.equal(audLogin.status, 200);
+      const audToken = (await audLogin.json()).data.bearerToken as string;
+      const rolesForbiddenRes = await adminRolesGet(makeJsonReq('/api/v1/admin/roles', { bearer: audToken }));
+      assert.equal(rolesForbiddenRes.status, 403);
+    } finally {
+      if (prevStub === undefined) delete process.env.ALLOW_DEV_MFA_STUB;
+      else process.env.ALLOW_DEV_MFA_STUB = prevStub;
+    }
+
+    // 2. F-03: Streaming byte limit enforces early Content-Length + chunked stream overflow + exact boundary without arrayBuffer OOM
+    const ownerMembership = await db.shopMembership.findFirstOrThrow({
+      where: {
+        membershipStatus: 'ACTIVE',
+        shopRole: 'OWNER',
+        account: { emails: { some: { emailNormalized: 'rafiq.cse@diu.edu.bd' } } },
+      },
+    });
+    const prevMaxBytes = process.env.MEDIA_MAX_UPLOAD_BYTES;
+    try {
+      process.env.MEDIA_MAX_UPLOAD_BYTES = '128';
+      const tinyPng = validTinyPngBuffer();
+      assert.ok(tinyPng.length <= 128);
+
+      const intentRes1 = await uploadIntentPost(
+        makeJsonReq('/api/v1/media/upload-intents', {
+          method: 'POST',
+          bearer: ownerToken,
+          idemKey: `idem-f03-${runId}`,
+          body: {
+            shopId: ownerMembership.shopId,
+            fileName: 'boundary.png',
+            contentType: 'image/png',
+            sizeBytes: tinyPng.length,
+          },
+        })
+      );
+      assert.equal(intentRes1.status, 201);
+      const intent1 = (await intentRes1.json()).data;
+
+      // Spoofed Content-Length > limit rejected immediately
+      const bigLenRes = await quarantinePut(
+        new NextRequest(new URL(`http://localhost:3000/api/v1/media/quarantine-upload/${intent1.mediaId}`), {
+          method: 'PUT',
+          headers: { 'x-upload-token': intent1.uploadToken, 'content-length': '9999' },
+          body: new Uint8Array(tinyPng),
+        }),
+        { params: Promise.resolve({ mediaId: intent1.mediaId }) }
+      );
+      assert.equal(bigLenRes.status, 413);
+
+      // Streamed chunked payload exceeding limit WITHOUT huge Content-Length aborted mid-stream at 413
+      const overStream = new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(new Uint8Array(70));
+          ctrl.enqueue(new Uint8Array(70));
+          ctrl.close();
+        },
+      });
+      const chunkedOverflowReq = new NextRequest(
+        new URL(`http://localhost:3000/api/v1/media/quarantine-upload/${intent1.mediaId}`),
+        {
+          method: 'PUT',
+          headers: { 'x-upload-token': intent1.uploadToken },
+          body: overStream,
+          duplex: 'half',
+        } as never
+      );
+      const chunkedOverflowRes = await quarantinePut(chunkedOverflowReq, {
+        params: Promise.resolve({ mediaId: intent1.mediaId }),
+      });
+      assert.equal(chunkedOverflowRes.status, 413);
+
+      // Valid exact-boundary PNG succeeds
+      const okPutRes = await quarantinePut(
+        new NextRequest(new URL(`http://localhost:3000/api/v1/media/quarantine-upload/${intent1.mediaId}`), {
+          method: 'PUT',
+          headers: { 'x-upload-token': intent1.uploadToken },
+          body: new Uint8Array(tinyPng),
+        }),
+        { params: Promise.resolve({ mediaId: intent1.mediaId }) }
+      );
+      assert.equal(okPutRes.status, 200);
+    } finally {
+      if (prevMaxBytes === undefined) delete process.env.MEDIA_MAX_UPLOAD_BYTES;
+      else process.env.MEDIA_MAX_UPLOAD_BYTES = prevMaxBytes;
+    }
+
+    // 3. F-11: Approved media route serves short Cache-Control + ETag + 304 + instant 404 on takedown
+    const readyAsset = await db.mediaAsset.findFirstOrThrow({
+      where: { assetStatus: 'READY', scanResult: 'CLEAN' },
+    });
+    const mediaRes1 = await mediaPublicGet(
+      new NextRequest(new URL(`http://localhost:3000/api/v1/media/${readyAsset.id}/public?kind=CARD`)),
+      { params: Promise.resolve({ mediaId: readyAsset.id }) }
+    );
+    assert.equal(mediaRes1.status, 200);
+    assert.equal(mediaRes1.headers.get('cache-control'), 'public, max-age=60, must-revalidate');
+    const etag = mediaRes1.headers.get('etag');
+    assert.ok(etag && etag.length > 4);
+
+    const mediaRes304 = await mediaPublicGet(
+      new NextRequest(new URL(`http://localhost:3000/api/v1/media/${readyAsset.id}/public?kind=CARD`), {
+        headers: { 'if-none-match': etag! },
+      }),
+      { params: Promise.resolve({ mediaId: readyAsset.id }) }
+    );
+    assert.equal(mediaRes304.status, 304);
+
+    // 4. F-07: Outbox scheduled_at backoff, future retry skip, stale RUNNING recovery, and concurrent SKIP LOCKED safety
+    const prevSmtp = {
+      EMAIL_ADAPTER_MODE: process.env.EMAIL_ADAPTER_MODE,
+      SMTP_HOST: process.env.SMTP_HOST,
+      SMTP_PORT: process.env.SMTP_PORT,
+      OUTBOX_RETRY_BASE_MS: process.env.OUTBOX_RETRY_BASE_MS,
+      OUTBOX_RETRY_MAX_MS: process.env.OUTBOX_RETRY_MAX_MS,
+      OUTBOX_STALE_LOCK_MS: process.env.OUTBOX_STALE_LOCK_MS,
+    };
+    const evRetryKey = crypto.randomUUID();
+    const evStaleKey = crypto.randomUUID();
+    try {
+      process.env.EMAIL_ADAPTER_MODE = 'smtp';
+      process.env.SMTP_HOST = '127.0.0.1';
+      process.env.SMTP_PORT = '1'; // guaranteed transient ECONNREFUSED
+      process.env.OUTBOX_RETRY_BASE_MS = '60000';
+      process.env.OUTBOX_RETRY_MAX_MS = '120000';
+      process.env.OUTBOX_STALE_LOCK_MS = '1000';
+
+      const retryEv = await db.outboxEvent.create({
+        data: {
+          eventKey: evRetryKey,
+          aggregateType: 'TEST',
+          aggregateId: crypto.randomUUID(),
+          eventType: 'EmailDispatchRequested',
+          payloadVersion: 1,
+          payloadMinimal: { to: 'student@diu.edu.bd', subject: 'Backoff', text: 'test' },
+          deliveryStatus: 'PENDING',
+        },
+      });
+      await processPendingOutboxBatch(25);
+      const jobAfterFail1 = await db.jobExecution.findUniqueOrThrow({
+        where: { idempotencyKey: `outbox:${evRetryKey}` },
+      });
+      assert.equal(jobAfterFail1.jobStatus, 'RETRY_WAIT');
+      assert.equal(jobAfterFail1.attemptCount, 1);
+      assert.ok(jobAfterFail1.scheduledAt.getTime() > Date.now() + 30_000);
+
+      // Immediate second worker poll skips future-scheduled RETRY_WAIT job cleanly (attemptCount remains 1)
+      await processPendingOutboxBatch(25);
+      const jobStillSkipped = await db.jobExecution.findUniqueOrThrow({
+        where: { id: jobAfterFail1.id },
+      });
+      assert.equal(jobStillSkipped.attemptCount, 1);
+
+      // Stale RUNNING lock recovery after OUTBOX_STALE_LOCK_MS (1s) reclaims & completes valid NotificationRequested
+      const staleEv = await db.outboxEvent.create({
+        data: {
+          eventKey: evStaleKey,
+          aggregateType: 'TEST',
+          aggregateId: crypto.randomUUID(),
+          eventType: 'NotificationRequested',
+          payloadVersion: 1,
+          payloadMinimal: {
+            recipientAccountId: auditorAccId,
+            notificationType: 'ELIGIBILITY',
+            safeTitle: 'Stale recovery test',
+            safeBody: 'Recovered cleanly',
+            mandatory: true,
+          },
+          deliveryStatus: 'PENDING',
+        },
+      });
+      const staleJob = await db.jobExecution.create({
+        data: {
+          outboxEventId: staleEv.id,
+          jobType: 'EVENT_NotificationRequested',
+          idempotencyKey: `outbox:${evStaleKey}`,
+          jobStatus: 'RUNNING',
+          attemptCount: 1,
+          scheduledAt: new Date(Date.now() - 10_000),
+          startedAt: new Date(Date.now() - 10_000),
+        },
+      });
+      await db.jobExecutionAttempt.create({
+        data: {
+          jobExecutionId: staleJob.id,
+          attemptNumber: 1,
+          workerIdentity: 'crashed-worker',
+          attemptStatus: 'STARTED',
+        },
+      });
+      await processPendingOutboxBatch(25);
+      const recoveredJob = await db.jobExecution.findUniqueOrThrow({ where: { id: staleJob.id } });
+      assert.equal(recoveredJob.jobStatus, 'SUCCEEDED');
+      assert.equal(recoveredJob.attemptCount, 2);
+      const timedOutAttempt = await db.jobExecutionAttempt.findFirstOrThrow({
+        where: { jobExecutionId: staleJob.id, attemptNumber: 1 },
+      });
+      assert.equal(timedOutAttempt.attemptStatus, 'FAILED');
+      assert.equal(timedOutAttempt.errorCode, 'STALE_WORKER_TIMEOUT');
+      assert.ok(retryEv.id);
+    } finally {
+      for (const [k, v] of Object.entries(prevSmtp)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      await db.jobExecutionAttempt.deleteMany({
+        where: { jobExecution: { idempotencyKey: { in: [`outbox:${evRetryKey}`, `outbox:${evStaleKey}`] } } },
+      });
+      await db.jobExecution.deleteMany({
+        where: { idempotencyKey: { in: [`outbox:${evRetryKey}`, `outbox:${evStaleKey}`] } },
+      });
+      await db.outboxEvent.deleteMany({ where: { eventKey: { in: [evRetryKey, evStaleKey] } } });
+    }
+
+    // 5. F-01: Route-level rate limiter ignores spoofed XFF on password-reset & contact-clicks unless TRUSTED_PROXY=true
+    const shopRow = await db.shop.findFirstOrThrow({
+      where: { shopStatus: 'PUBLISHED' },
+    });
+    const shopContact = await db.shopContactMethod.findFirstOrThrow({
+      where: { shopId: shopRow.id, isPublic: true },
+    });
+    const envRatePrev = {
+      RATE_LIMIT_BACKEND: process.env.RATE_LIMIT_BACKEND,
+      RATE_LIMIT_AUTH_RPM: process.env.RATE_LIMIT_AUTH_RPM,
+      RATE_LIMIT_CONTACT_CLICK_RPM: process.env.RATE_LIMIT_CONTACT_CLICK_RPM,
+      TRUSTED_PROXY: process.env.TRUSTED_PROXY,
+    };
+    try {
+      process.env.RATE_LIMIT_BACKEND = 'memory';
+      process.env.RATE_LIMIT_AUTH_RPM = '2';
+      process.env.RATE_LIMIT_CONTACT_CLICK_RPM = '2';
+      delete process.env.TRUSTED_PROXY;
+      for (let i = 0; i < 2; i++) {
+        await resetReqPost(
+          new NextRequest(new URL('http://localhost:3000/api/v1/auth/password-reset/request'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-enforce-rate-limit': 'true',
+              'x-forwarded-for': `198.51.100.${10 + i}`,
+            },
+            body: JSON.stringify({ email: 'nobody.notfound@diu.edu.bd' }),
+          })
+        );
+      }
+      const rateBlockedReset = await resetReqPost(
+        new NextRequest(new URL('http://localhost:3000/api/v1/auth/password-reset/request'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-enforce-rate-limit': 'true',
+            'x-forwarded-for': '198.51.100.99',
+          },
+          body: JSON.stringify({ email: 'nobody.notfound@diu.edu.bd' }),
+        })
+      );
+      assert.equal(rateBlockedReset.status, 429);
+
+      for (let i = 0; i < 30; i++) {
+        const clickOk = await contactClickPost(
+          new NextRequest(new URL(`http://localhost:3000/api/v1/shops/${shopRow.id}/contact-clicks`), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-enforce-rate-limit': 'true',
+              'x-forwarded-for': `203.0.113.${20 + i}`,
+            },
+            body: JSON.stringify({ contactMethodId: shopContact.id, context: { surface: 'SHOP_PAGE' } }),
+          }),
+          { params: Promise.resolve({ shopId: shopRow.id }) }
+        );
+        assert.equal(clickOk.status, 202);
+      }
+      const rateBlockedClick = await contactClickPost(
+        new NextRequest(new URL(`http://localhost:3000/api/v1/shops/${shopRow.id}/contact-clicks`), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-enforce-rate-limit': 'true',
+            'x-forwarded-for': '203.0.113.99',
+          },
+          body: JSON.stringify({ contactMethodId: shopContact.id, context: { surface: 'SHOP_PAGE' } }),
+        }),
+        { params: Promise.resolve({ shopId: shopRow.id }) }
+      );
+      assert.equal(rateBlockedClick.status, 429);
+    } finally {
+      for (const [k, v] of Object.entries(envRatePrev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
     }
   });
 });

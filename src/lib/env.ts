@@ -38,6 +38,10 @@ export interface AppConfig {
   redisUrl: string;
   rateLimitPublicRpm: number;
   rateLimitAuthRpm: number;
+  trustedProxy: boolean;
+  trustedProxyHops: number;
+  trustedProxyHeader: 'x-forwarded-for' | 'x-real-ip' | 'cf-connecting-ip';
+  trustedProxyCidrs: string[];
   analyticsRawTtlDays: number;
   analyticsTimezone: string;
   // Provisional configurable policy defaults (pending Founder / Legal sign-off)
@@ -121,6 +125,17 @@ export function getConfig(): AppConfig {
     redisUrl: process.env.REDIS_URL ?? '',
     rateLimitPublicRpm: intEnv('RATE_LIMIT_PUBLIC_RPM', 120),
     rateLimitAuthRpm: intEnv('RATE_LIMIT_AUTH_RPM', 15),
+    trustedProxy: process.env.TRUSTED_PROXY === 'true',
+    trustedProxyHops: intEnv('TRUSTED_PROXY_HOPS', 1),
+    trustedProxyHeader:
+      process.env.TRUSTED_PROXY_HEADER === 'x-real-ip' ||
+      process.env.TRUSTED_PROXY_HEADER === 'cf-connecting-ip'
+        ? process.env.TRUSTED_PROXY_HEADER
+        : 'x-forwarded-for',
+    trustedProxyCidrs: (process.env.TRUSTED_PROXY_CIDRS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
     analyticsRawTtlDays: intEnv('ANALYTICS_RAW_TTL_DAYS', 30),
     analyticsTimezone: process.env.ANALYTICS_TIMEZONE ?? 'Asia/Dhaka',
     shopDeletionRecoveryDays: intEnv('SHOP_DELETION_RECOVERY_DAYS', 30),
@@ -173,6 +188,22 @@ export function validateProductionEnvironment(): ProductionEnvCheckResult {
   }
   if (cfg.rateLimitBackend !== 'redis' || !cfg.redisUrl) {
     errors.push('RATE_LIMIT_BACKEND=redis and REDIS_URL are required for multi-instance production.');
+  }
+  if (process.env.TRUSTED_PROXY === 'true') {
+    const rawHops = process.env.TRUSTED_PROXY_HOPS;
+    const parsedHops = rawHops ? Number.parseInt(rawHops, 10) : Number.NaN;
+    if (!rawHops || !/^\d+$/.test(rawHops.trim()) || parsedHops < 1 || parsedHops > 10) {
+      errors.push('TRUSTED_PROXY=true requires TRUSTED_PROXY_HOPS to be an explicit integer between 1 and 10.');
+    }
+    const rawHeader = process.env.TRUSTED_PROXY_HEADER;
+    if (
+      rawHeader &&
+      !['x-forwarded-for', 'x-real-ip', 'cf-connecting-ip'].includes(rawHeader)
+    ) {
+      errors.push(
+        'TRUSTED_PROXY_HEADER must be one of "x-forwarded-for", "x-real-ip", or "cf-connecting-ip".'
+      );
+    }
   }
   if (cfg.mediaStorageBackend !== 's3' || !cfg.s3Endpoint || !cfg.s3AccessKeyId || !cfg.s3SecretAccessKey) {
     errors.push('MEDIA_STORAGE_BACKEND=s3 with S3 credentials is required in production.');

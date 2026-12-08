@@ -44,6 +44,9 @@ jobs:
       - name: Lint Check
         run: npm run lint
 
+      - name: OpenAPI & Route Drift Check
+        run: npm run verify:openapi
+
       - name: Run Automated Unit & Integration Tests (PGlite PostgreSQL)
         env:
           USE_PGLITE: "true"

@@ -20,6 +20,8 @@ import {
   SetShopPublicLocationRequestSchema,
 } from '../../src/lib/validation/schemas';
 import { detectImageSignature } from '../../src/domain/media/pipeline';
+import { computeNextRetryAt, isPermanentOutboxError } from '../../src/domain/outbox/worker';
+import { extractClientIp } from '../../src/lib/rate-limit';
 
 describe('Domain Security, Validation & State Rules', () => {
   it('hashes and verifies passwords using scrypt without plaintext storage', async () => {
@@ -321,11 +323,63 @@ describe('Domain Security, Validation & State Rules', () => {
       assert.ok(check.errors.some((e) => e.includes('SMTP_USER and SMTP_PASS')));
       assert.ok(check.errors.some((e) => e.includes('DIU_OIDC_ISSUER')));
       assert.ok(check.errors.some((e) => e.includes('DIU_OIDC_CLIENT_ID')));
+
+      // F-01: TRUSTED_PROXY=true requires explicit TRUSTED_PROXY_HOPS & valid header
+      process.env.TRUSTED_PROXY = 'true';
+      process.env.TRUSTED_PROXY_HOPS = '0';
+      process.env.TRUSTED_PROXY_HEADER = 'x-evil-header';
+      const proxyCheck = validateProductionEnvironment();
+      assert.equal(proxyCheck.valid, false);
+      assert.ok(proxyCheck.errors.some((e) => e.includes('TRUSTED_PROXY_HOPS')));
+      assert.ok(proxyCheck.errors.some((e) => e.includes('TRUSTED_PROXY_HEADER')));
+
+      // F-01: unit verification of extractClientIp right-to-left hop peeling
+      process.env.TRUSTED_PROXY = 'true';
+      process.env.TRUSTED_PROXY_HOPS = '2';
+      process.env.TRUSTED_PROXY_HEADER = 'x-forwarded-for';
+      delete process.env.TRUSTED_PROXY_CIDRS;
+      const peeled = extractClientIp(
+        new NextRequest(new URL('http://localhost:3000/api/v1/health'), {
+          headers: { 'x-forwarded-for': 'spoofed.ip, 203.0.113.9, 10.0.0.5' },
+        })
+      );
+      assert.equal(peeled, '203.0.113.9');
     } finally {
+      delete process.env.TRUSTED_PROXY;
+      delete process.env.TRUSTED_PROXY_HOPS;
+      delete process.env.TRUSTED_PROXY_HEADER;
+      delete process.env.TRUSTED_PROXY_CIDRS;
       Object.entries(backup).forEach(([k, v]) => {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       });
     }
+  });
+
+  it('computes exponential outbox retry backoff with jitter and classifies permanent vs transient errors (F-07)', () => {
+    const policy = {
+      maxAttempts: 3,
+      baseDelayMs: 5_000,
+      maxDelayMs: 60_000,
+      jitterRatio: 0.25,
+      staleLockMs: 300_000,
+    };
+    const base = new Date('2026-01-01T00:00:00.000Z');
+    const a1Min = computeNextRetryAt(1, policy, base, () => 0);
+    const a1Max = computeNextRetryAt(1, policy, base, () => 1);
+    const a2Min = computeNextRetryAt(2, policy, base, () => 0);
+    assert.equal(a1Min.getTime() - base.getTime(), 5_000);
+    assert.equal(a1Max.getTime() - base.getTime(), 6_250);
+    assert.equal(a2Min.getTime() - base.getTime(), 10_000);
+
+    // Permanent errors go straight to DEAD_LETTERED; 5xx/network errors remain retryable
+    assert.equal(
+      isPermanentOutboxError(
+        new ApiException({ status: 400, code: 'BAD_REQUEST', message: 'Invalid recipient', retryable: false })
+      ),
+      true
+    );
+    assert.equal(isPermanentOutboxError(new Error('PERMANENT: unsupported template')), true);
+    assert.equal(isPermanentOutboxError(new Error('ECONNREFUSED 127.0.0.1:2525')), false);
   });
 });

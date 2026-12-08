@@ -43,6 +43,20 @@ export async function GET(
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Approved media derivative missing.' });
     }
 
+    const etag = `"${derivative.id}-${(asset.approvedAt ?? asset.createdAt).getTime()}"`;
+    const cacheControl = 'public, max-age=60, must-revalidate';
+    if (req.headers.get('if-none-match') === etag) {
+      return new NextResponse(null, {
+        status: 304,
+        headers: {
+          'Cache-Control': cacheControl,
+          ETag: etag,
+          'X-Content-Type-Options': 'nosniff',
+          'X-Request-ID': requestId,
+        },
+      });
+    }
+
     const bytes = await getPrivateObject('approved', derivative.storageObjectKey);
     if (!bytes) {
       throw new ApiException({ status: 404, code: 'NOT_FOUND', message: 'Media file missing.' });
@@ -53,7 +67,8 @@ export async function GET(
       headers: {
         'Content-Type': derivative.mimeType,
         'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'public, max-age=3600',
+        'Cache-Control': cacheControl,
+        ETag: etag,
         'X-Request-ID': requestId,
       },
     });

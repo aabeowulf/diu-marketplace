@@ -6,7 +6,7 @@ import { requireAdminCapability } from '@/lib/auth/session';
 export async function GET(req: NextRequest) {
   const requestId = resolveRequestId(req);
   try {
-    await requireAdminCapability(req, 'audit:read');
+    await requireAdminCapability(req, 'roles:read');
     const db = getDb();
 
     const [roles, assignments] = await Promise.all([

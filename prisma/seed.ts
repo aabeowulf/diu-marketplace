@@ -335,6 +335,7 @@ export async function runSeed(): Promise<void> {
         { key: 'moderation:read', desc: 'View moderation cases & appeals', scope: 'MODERATION', role: 'MODERATOR' },
         { key: 'moderation:act', desc: 'Apply moderation actions & decide appeals', scope: 'MODERATION', role: 'MODERATOR' },
         { key: 'policy:manage', desc: 'List and update platform policies', scope: 'CONFIGURATION', role: 'CONFIGURATION_ADMIN' },
+        { key: 'roles:read', desc: 'View administrative role definitions', scope: 'CONFIGURATION', role: 'CONFIGURATION_ADMIN' },
         { key: 'ops:jobs', desc: 'Inspect and replay dead-letter jobs', scope: 'CONFIGURATION', role: 'CONFIGURATION_ADMIN' },
         { key: 'analytics:platform', desc: 'View platform aggregate analytics', scope: 'CONFIGURATION', role: 'CONFIGURATION_ADMIN' },
         { key: 'audit:read', desc: 'Search append-only audit events', scope: 'AUDIT', role: 'AUDITOR' },
