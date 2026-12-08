@@ -3,23 +3,25 @@
 **Report Date:** 2026-12-08  
 **Repository:** `https://github.com/aabeowulf/diu-marketplace`  
 **Active Branch:** `staging/live-acceptance` (`main` preserved untouched at `c51e442`)  
-**Verified Engineering Baseline Commit:** `6f165e189d1439ee329e95edee17ba192582f791` (code baseline `4c01182`, preceding hardening `2f207ae` and earlier baseline `89019e0`)  
-**Verified GitHub Actions CI Run:** [`#48100319640`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48100319640) (`G1/G2` `4m16s`, `G3` `3m53s`, `G4` `1m49s` w/ `set -o pipefail`)  
-**Overall Project Status:** **ENGINEERING COMPLETED / CI STAGING PASSED / PRODUCTION `NO-GO`**
+**Verified Engineering Baseline Commit:** `591091ff2e59d40d20517eb0ee5cfcc6e7fe0156` (following closure commit `6f165e189d1439ee329e95edee17ba192582f791`, code baseline `4c01182`, preceding hardening `2f207ae` and earlier baseline `89019e0`)  
+**Verified GitHub Actions CI Run:** [`#48108821014`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48108821014) (following closure run [`#48100319640`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48100319640): `G1/G2` `4m16s`, `G3` `3m53s`, `G4` `1m49s` w/ `set -o pipefail`)  
+**Overall Project Status:** **ENGINEERING COMPLETED / CI STAGING PASSED / PERSISTENT STAGING PENDING / PRODUCTION `NO-GO`**
 
 ---
 
-## 1. Seven Explicit Final Decisions (Phase 7)
+## 1. Nine Explicit Final Acceptance Decisions (Institutional Staging & Release Gate)
 
-| Decision Area | Formal Status | Summary & Basis |
+| Decision Area | Formal Status | Summary & Empirical Basis |
 | :--- | :--- | :--- |
-| **1. Engineering Completion** | **COMPLETED** | All `53+` D-16 tables/constraints, `92` API route handlers (`107` HTTP ops), `18` UI pages, WASM/JS image sanitization (`@jsquash/png`, `jpeg-js`, `@jsquash/webp`), hardened OIDC/MFA/RBAC/CSRF/upload controls, and findings **F-01 through F-12** are implemented and verified. |
-| **2. CI Containerized Staging Acceptance** | **PASSED** | Verified in [GitHub Actions Run `#48100319640`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48100319640) across `G1/G2` (`36/36` unit/integration), `G3` (`11/11` PG16 + live container worker + `8/8` Playwright E2E), and `G4` (`5/5` live 5-service Compose tests + `19/19` live Postgres/Redis/S3/ClamAV workflow/adapter tests under `set -o pipefail`). |
-| **3. Persistent Institutional Staging Acceptance** | **PENDING** | Persistent Linux host, managed TLS PostgreSQL 16 + PITR, HA Redis (`rediss://`, `noeviction`), private cloud S3/R2 buckets, dedicated ClamAV + `freshclam`, TLS SMTP relay, DNS/HTTPS ingress, monitoring, and backup drills remain externally unprovisioned ([INSTITUTIONAL_STAGING_PROVISIONING.md](./INSTITUTIONAL_STAGING_PROVISIONING.md)). |
-| **4. DIU OIDC Acceptance** | **NOT TESTED** | PKCE `S256`, JWKS rotation, strict claim verification (`iss`/`aud`/`azp`/`exp`/`nbf`/`nonce`), and production Redis fail-closed (`503`) guards **PASSED** against local/mocked keys. Live `sso.diu.edu.bd` authorization, callback, claim mapping, and student linking remain **NOT TESTED** pending DIU IT credentials. |
-| **5. Security Acceptance** | **PASSED** (Code & Containers) / **PENDING** (External & Repo Protection) | Runtime surface passes `npm audit --omit=dev --omit=optional` (`0` vulnerabilities host & Docker `runner`), F-01–F-12 controls verified, HTTPS `__Host-diu-session; Secure` & `ALLOW_DEV_MFA_STUB` block verified in `G3`. Pending: live IdP verification, production `totp_enc:v1:` admin enrollment, and repository admin verification of `main` branch protection (`HTTP 403` `UNVERIFIED` under PAT scope). |
-| **6. Human UAT Acceptance** | **NOT TESTED** (`PENDING EXTERNAL APPROVAL`) | All `5` user roles pass automated Playwright/API suites ([UAT_ACCEPTANCE_REPORT.md](./UAT_ACCEPTANCE_REPORT.md)); zero human institutional testers have executed sign-off on persistent staging. |
-| **7. Production Readiness** | **`NO-GO`** | Production deployment is strictly blocked until Persistent Staging, DIU OIDC (or approved auth posture), Operational Drills, Human UAT, Governance Sign-Offs, `verify:prod-env` against live prod secrets, and explicit owner authorization pass. |
+| **1. Application Engineering** | **COMPLETED** | All `53+` D-16 tables/constraints, `92` API route handlers (`107` HTTP ops), `18/18` admin handlers enforcing `requireAdminCapability`, `18` UI pages, WASM/JS image sanitization (`@jsquash/png`, `jpeg-js`, `@jsquash/webp`), hardened OIDC/MFA/RBAC/CSRF/upload controls, and findings **F-01 through F-12** are implemented and verified. |
+| **2. CI Containerized Staging** | **PASSED** | Verified in [GitHub Actions Run `#48108821014`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48108821014) and closure Run [`#48100319640`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48100319640) across `G1/G2` (`36/36` unit/integration), `G3` (`11/11` PG16 + live container worker + `8/8` Playwright E2E), and `G4` (`5/5` live 5-service Compose tests + `19/19` live Postgres/Redis/S3/ClamAV workflow/adapter tests under `set -o pipefail`). |
+| **3. Persistent Institutional Staging** | **PENDING** | Empirically verified `0` GitHub Environments (`staging`/`production`), `HTTP 403` PAT permissions on Secrets/Variables, `NO_SSH_CONFIG`, zero cloud CLIs/accounts, and offline local Windows Docker Desktop Engine. Persistent Linux host, managed TLS PostgreSQL 16 + PITR, HA Redis (`rediss://`, `noeviction`), private S3/R2 buckets, ClamAV + `freshclam`, TLS SMTP relay, DNS/HTTPS ingress, and monitoring remain unprovisioned ([INSTITUTIONAL_STAGING_PROVISIONING.md](./INSTITUTIONAL_STAGING_PROVISIONING.md)). |
+| **4. Live DIU OIDC** | **NOT TESTED** | PKCE `S256`, JWKS rotation, strict claim verification (`iss`/`aud`/`azp`/`exp`/`nbf`/`nonce`), and production Redis fail-closed (`503`) guards **PASSED** against local/mocked keys. Live `sso.diu.edu.bd` authorization, callback, claim mapping, and student linking remain **NOT TESTED** pending **DIU IT Services** credentials (`EXT-01`). |
+| **5. Security Acceptance** | **CONDITIONAL** | Application code & runtime containers **PASSED** (`npm audit --omit=dev --omit=optional` `0` prod vulns; `F-01`–`F-12` verified; `verify:prod-env` exits `1` when `ALLOW_DEV_MFA_STUB='true'`; `18/18` admin handlers enforce `requireAdminCapability`; HTTPS `__Host-diu-session; Secure` verified in `G3`). Acceptance remains **CONDITIONAL** on live DIU IdP verification (`EXT-01`), real admin `totp_enc:v1:` enrollment with `ALLOW_DEV_MFA_STUB=false` (`EXT-03`), and repository admin verification of `main` branch protection (`EXT-04`). |
+| **6. Human UAT** | **PENDING** | All `5` user roles pass automated Playwright/API suites and a `12`-scenario institutional test package (`UAT-01`–`UAT-12`) is staged in [UAT_ACCEPTANCE_REPORT.md](./UAT_ACCEPTANCE_REPORT.md); human institutional testing on persistent staging remains unexecuted (**`NOT TESTED`**). |
+| **7. Operational Readiness** | **PENDING** | Runbooks ([OPERATIONS_RUNBOOK.md](./OPERATIONS_RUNBOOK.md), [BACKUP_AND_RECOVERY.md](./BACKUP_AND_RECOVERY.md), [INCIDENT_RESPONSE.md](./INCIDENT_RESPONSE.md), [ROLLBACK_RUNBOOK.md](./ROLLBACK_RUNBOOK.md)) and code fail-closed/backoff behavior are **VERIFIED**; live PostgreSQL restore drill, stateless container rollback drill, `worker:outbox` daemon verification, external alert routing, and log sink wiring remain **PENDING** persistent staging (`EXT-07`). |
+| **8. Stakeholder Governance** | **PENDING** | Formal sign-offs from **DIU IT Services**, **Infrastructure / Cloud Ops**, **Security Admin**, **Legal / Governance** (`ANALYTICS_RAW_TTL_DAYS`, `GAP-02/06/20`, `migrator`-only `deepmerge-ts`/`effect`), **Repository Admin** (`main` branch protection), and **Project Owner** remain **PENDING**. |
+| **9. Production Readiness** | **`NO-GO`** | Production deployment is strictly blocked (`NO-GO`) until Persistent Institutional Staging (`EXT-02`), Live DIU OIDC (`EXT-01`), Admin TOTP Provisioning (`EXT-03`), Repo Branch Governance (`EXT-04`), Human UAT (`EXT-05`), Stakeholder Sign-Offs (`EXT-06`), Operational Drills (`EXT-07`), live `verify:prod-env`, and explicit owner authorization pass. |
 
 ---
 
@@ -67,8 +69,25 @@ Complete requirement-by-requirement traceability (covering `REQ-CAT-01`, `REQ-AP
 
 ---
 
-## 5. Stakeholder Sign-Off & Deployment History
+## 5. Remaining-Action Register (Assigned Owners & Verification Procedures)
+
+Full item descriptions remain synchronized in [REMAINING_WORK_BACKLOG.md](./REMAINING_WORK_BACKLOG.md) and [INSTITUTIONAL_STAGING_PROVISIONING.md](./INSTITUTIONAL_STAGING_PROVISIONING.md):
+
+| ID | Owner | Required Input / Deliverable | Exact Verification Procedure | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **`EXT-01`** | DIU IT Services | `DIU_OIDC_ISSUER`, `DIU_OIDC_CLIENT_ID`, `DIU_OIDC_CLIENT_SECRET`, registered callback URI, & live test student accounts | Execute live `/api/v1/auth/oidc/login` -> IdP -> `/api/v1/auth/oidc/callback`, claim mapping, student linking, and replay block in `UAT-04`. | **BLOCKED (External)** |
+| **`EXT-02`** | Infrastructure / Cloud Ops | Persistent Linux host, managed PG16 (TLS+PITR), Redis 7 (`rediss://`, `noeviction`), private S3/R2 buckets + IAM, TLS SMTP relay, ClamAV + `freshclam`, DNS/HTTPS + `TRUSTED_PROXY` ingress, GitHub Environments | `NODE_ENV=production npm run verify:prod-env` exits `0`; `/api/v1/health` returns `200`; `STAGING_SERVICES_LIVE=true RUN_PG_INTEGRATION_TESTS=true npm run test:pg` + `staging-services.test.ts` pass against live staging endpoints. | **BLOCKED (External)** |
+| **`EXT-03`** | Security Admin | `ALLOW_DEV_MFA_STUB=false`, human admin RFC 6238 `totp_enc:v1:` enrollment & 8 backup codes, seed purge before prod | Confirm `verify:prod-env` exits `1` if stub enabled; complete `UAT-10` & `UAT-11` (`403` vs `200` on `/api/v1/admin/roles`) with real authenticator apps. | **PENDING STAGING** |
+| **`EXT-04`** | Repository Admin | Confirm & enforce `main` branch protection (`G1/G2`, `G3`, `G4` required, force-push disabled) + configure GitHub `staging`/`production` Environments | API readout or repository settings screenshot confirming `main` protection active and `staging`/`production` environments populated cleanly. | **UNVERIFIED (`HTTP 403`)** |
+| **`EXT-05`** | Product / Campus QA | Multi-user PG16/Redis concurrency load test + signed human execution of `UAT-01`–`UAT-12` across all `5` roles | Signed [UAT_ACCEPTANCE_REPORT.md](./UAT_ACCEPTANCE_REPORT.md) Section 2 register + P95 latency/error-budget report from persistent staging. | **PENDING STAGING** |
+| **`EXT-06`** | Legal / Project Owner | Written sign-off on retention (`ANALYTICS_RAW_TTL_DAYS`), `GAP-02`/`06`/`20` policy choices, `migrator`-only dependency exception, & release gate | Recorded Stakeholder Governance Approval entry + explicit `APPROVED: deploy to production` authorization prior to Phase 10. | **PENDING EXTERNAL APPROVAL** |
+| **`EXT-07`** | Infrastructure / SRE | Live backup restore drill, `runner` rollback drill, `worker:outbox` daemon test, Redis `503` alert, SMTP retry alert, private S3 `403`, redacted centralized log check | Recorded RTO/RPO drill metrics + alert firing evidence referencing [BACKUP_AND_RECOVERY.md](./BACKUP_AND_RECOVERY.md) and [ROLLBACK_RUNBOOK.md](./ROLLBACK_RUNBOOK.md). | **PENDING STAGING** |
+| **`OPS-01`** | Maintainers | Optional explicit approval to remove `3` superseded `v1.1` YAML files | Explicit owner `APPROVED:` confirmation (`check-openapi-drift.ts` remains green either way). | **DEFERRED** |
+
+---
+
+## 6. Stakeholder Sign-Off & Deployment History
 
 - **Production Deployments Executed:** **None** (`0` production deployments; `main` untouched at `c51e442`).
-- **All Stakeholder Approvals (DIU IT, Infrastructure/Cloud Ops, Security Admin, Legal/Governance, Project Owner):** **PENDING EXTERNAL APPROVAL**.
+- **All Stakeholder Approvals (DIU IT, Infrastructure/Cloud Ops, Security Admin, Legal/Governance, Repository Admin, Project Owner):** **PENDING EXTERNAL APPROVAL**.
 - **Final Production Readiness Gate:** **`NO-GO`**.

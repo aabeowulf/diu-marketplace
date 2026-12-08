@@ -95,7 +95,146 @@ Ephemeral GitHub Actions `ubuntu-latest` containers validate code & protocol beh
    - Keep `worker:outbox` (`node scripts/worker-run.mjs`) running continuously or on a `<= 60s` scheduler so password-reset, email-verification, and notification jobs drain continuously.
    - Monitor `GET /api/v1/health` (`database: "postgresql"`, `rateLimitBackend: "redis"`, `mediaStorageBackend: "s3"`, `emailAdapterMode: "smtp"`, `mediaScannerMode: "clamav"`, `deadLetterJobs: 0`) and `clamdcheck.sh`.
 3. **Database Isolation & Backups:**
-   - Confirm staging `DATABASE_URL` points **strictly** to the dedicated staging DB, with daily automated snapshots + PITR enabled, and perform one tested restore drill (`ROLLBACK_RUNBOOK.md`) prior to pilot launch.
+   - Confirm staging `DATABASE_URL` points **strictly** to the dedicated staging DB, with daily automated snapshots + PITR enabled, and perform one tested restore drill ([BACKUP_AND_RECOVERY.md](./BACKUP_AND_RECOVERY.md) / [ROLLBACK_RUNBOOK.md](./ROLLBACK_RUNBOOK.md)) prior to pilot launch.
 4. **Centralized Logging, Alerting & Security Hygiene:**
    - Ship `runner`, `worker`, and `clamd` stdout/stderr JSON logs to centralized retention (`logger.ts` automatically redacts passwords, tokens, MFA secrets, and `rawStudentId`), alerting on `5xx` spikes, auth failure bursts, ClamAV `503`s, Redis `503` failures, and `deadLetterJobs > 0`.
    - Confirm `ALLOW_DEV_MFA_STUB` is **unset/`false`** and enroll real RFC 6238 TOTP secrets (`totp_enc:v1:`) for all staging admin test accounts via `/dashboard/profile`.
+
+---
+
+## 5. Empirically Verified Workspace & Access Blocker Status (`staging/live-acceptance @ 591091f`)
+
+Before claiming persistent staging provisioning, workspace access checks on `2026-12-08` established the following **genuine external infrastructure blockers** (none fabricated, bypassed, or simulated):
+
+| Check Performed | Empirical Result Observed | Implication / Owner Required |
+| :--- | :--- | :--- |
+| `gh api repos/aabeowulf/diu-marketplace/environments` | `{"total_count":0,"environments":[]}` | No GitHub `staging` or `production` deployment environments exist yet (**Repository Admin / DevOps**). |
+| `gh secret list` / `gh variable list` | `HTTP 403: Resource not accessible by personal access token` | Current automation PAT cannot read or write GitHub Actions Environment secrets or variables (**Repository Admin**). |
+| `gh api repos/aabeowulf/diu-marketplace/branches/main/protection` | `HTTP 403` under current PAT scope | `main` branch protection rules remain `UNVERIFIED` externally (**Repository Admin** — `EXT-04`). |
+| Workspace cloud accounts, CLIs & SSH config | `list_plugin_accounts`: none; `NO_SSH_CONFIG`; no `aws`/`gcloud`/`az`/`vercel`/`doctl`/`flyctl` CLI configured; no live `.env.staging`/`.env.production` | No authorized persistent Linux host or managed cloud credentials exist in the local workspace (**Infrastructure / Cloud Ops** — `EXT-02`). |
+| Local Windows container daemon | `failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine` | Persistent staging cannot be hosted from this Windows workstation; CI Run [`#48108821014`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48108821014) (`G1/G2`, `G3`, `G4`) remains the verified containerized staging proof. |
+| DIU Institutional Identity Provider | `DIU_OIDC_ENABLED=false` (awaiting `DIU_OIDC_ISSUER`, `DIU_OIDC_CLIENT_ID`, `DIU_OIDC_CLIENT_SECRET`) | Live DIU OIDC remains `NOT TESTED` until **DIU IT Services** issues staging IdP client credentials and test student accounts (`EXT-01`). |
+
+---
+
+## 6. Actionable Provisioning Request Package (Cloud Ops, DIU IT & Security Admin)
+
+Operators provisioning the persistent staging host must apply the exact configurations below, then run the post-provisioning verification gate before inviting human UAT testers.
+
+### 6.1 Least-Privilege Object Storage IAM Policy Template (`S3_BUCKET_QUARANTINE` + `S3_BUCKET_APPROVED`)
+
+Scope application IAM permissions strictly to the quarantine and approved buckets (never `*` resources, never public bucket policies):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "QuarantineBucketRWDeleteAfterScan",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:HeadObject"],
+      "Resource": ["arn:aws:s3:::REPLACE_S3_BUCKET_QUARANTINE/*"]
+    },
+    {
+      "Sid": "ApprovedBucketWriteRead",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:HeadObject"],
+      "Resource": ["arn:aws:s3:::REPLACE_S3_BUCKET_APPROVED/*"]
+    },
+    {
+      "Sid": "BucketMetadataCheck",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": [
+        "arn:aws:s3:::REPLACE_S3_BUCKET_QUARANTINE",
+        "arn:aws:s3:::REPLACE_S3_BUCKET_APPROVED"
+      ]
+    }
+  ]
+}
+```
+
+### 6.2 Edge Reverse Proxy & `TRUSTED_PROXY` Ingress Alignment (`F-01`)
+
+Terminate HTTPS TLS 1.2+/1.3 at the edge proxy (`nginx` / Caddy / ALB), overwrite untrusted forwarding headers from the client, and match `TRUSTED_PROXY=true`, `TRUSTED_PROXY_HOPS`, `TRUSTED_PROXY_HEADER`, and `TRUSTED_PROXY_CIDRS` in the staging runtime env:
+
+```nginx
+server {
+  listen 443 ssl http2;
+  server_name staging-marketplace.diu.edu.bd;
+
+  client_max_body_size 15m;
+
+  location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+  }
+}
+```
+
+> Match a single edge proxy setting with `TRUSTED_PROXY=true`, `TRUSTED_PROXY_HOPS=1`, `TRUSTED_PROXY_HEADER=x-real-ip` (or `x-forwarded-for`), and `TRUSTED_PROXY_CIDRS=127.0.0.1/32` (or your ingress subnet CIDR).
+
+### 6.3 Continuous Background Outbox Worker (`worker:outbox`)
+
+Run `npm run worker:outbox` (`node scripts/worker-run.mjs`) via a `systemd` timer/service alongside `--target runner` so verification emails, password resets, and notifications drain continuously with exponential retry (`OUTBOX_MAX_ATTEMPTS`, `OUTBOX_RETRY_BASE_MS`, `OUTBOX_RETRY_MAX_MS`, `OUTBOX_JITTER_RATIO`, `OUTBOX_STALE_LOCK_MS`):
+
+```ini
+# /etc/systemd/system/diu-marketplace-outbox.service
+[Unit]
+Description=DIU Marketplace Outbox Worker
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=nextjs
+WorkingDirectory=/srv/diu-marketplace
+EnvironmentFile=/etc/diu-marketplace/staging.env
+ExecStart=/usr/bin/node scripts/worker-run.mjs
+
+# /etc/systemd/system/diu-marketplace-outbox.timer
+[Unit]
+Description=Run DIU Marketplace Outbox Worker every 30 seconds
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+```
+
+### 6.4 Real Admin TOTP Enrollment & Security Gate (`EXT-03`)
+
+1. Set `ALLOW_DEV_MFA_STUB=false` (or omit) in staging and production env files (`scripts/verify-prod-env.ts` blocks `ALLOW_DEV_MFA_STUB=true` with exit code `1`).
+2. Each human admin signs in with dedicated non-demo credentials, visits `/dashboard/profile`, generates a TOTP secret (`/api/v1/me/mfa/totp/enroll` -> stored as encrypted `totp_enc:v1:` via AES-256-GCM), confirms an RFC 6238 code (`/api/v1/me/mfa/totp/confirm`), and records their 8 single-use recovery codes offline.
+3. Verify Redis-backed TOTP replay rejection (`SET NX PX`, fail-closed `503` if Redis is down), `roles:read` RBAC separation (`/api/v1/admin/roles`), and removal/deactivation of synthetic demo accounts prior to production launch.
+
+### 6.5 Post-Provisioning Live Verification Gate (Execute Before Opening Human UAT)
+
+```bash
+# 1. Fail-closed runtime topology & secret validation (must print {"valid":true,"errors":[]} and exit 0)
+NODE_ENV=production npm run verify:prod-env
+
+# 2. Database migration safety + idempotency against dedicated staging DB
+npx prisma migrate deploy
+npx prisma migrate deploy   # Pass 2 must report: No pending migrations to apply.
+
+# 3. Live 5-service adapter & PostgreSQL 16 integration verification against staging endpoints
+STAGING_SERVICES_LIVE=true RUN_PG_INTEGRATION_TESTS=true npm run test:pg
+STAGING_SERVICES_LIVE=true npx tsx --test tests/integration/staging-services.test.ts
+
+# 4. Endpoint health & anonymous private-bucket rejection checks
+curl -fsS https://staging-marketplace.diu.edu.bd/api/v1/health
+# Confirm: database="postgresql", rateLimitBackend="redis", mediaStorageBackend="s3",
+#          mediaScannerMode="clamav", emailAdapterMode="smtp", deadLetterJobs=0
+
+# 5. Live Postgres backup & restore drill to scratch DB (never overwrite live staging data)
+pg_dump --format=custom --no-owner "$DATABASE_URL" > /tmp/staging-backup.dump
+pg_restore --list /tmp/staging-backup.dump | head -n 20
+```
+
