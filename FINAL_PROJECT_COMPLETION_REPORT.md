@@ -3,8 +3,8 @@
 **Report Date:** 2026-12-08  
 **Repository:** `https://github.com/aabeowulf/diu-marketplace`  
 **Active Branch:** `staging/live-acceptance` (`main` preserved untouched at `c51e442`)  
-**Verified Engineering Baseline Commit:** `591091ff2e59d40d20517eb0ee5cfcc6e7fe0156` (following closure commit `6f165e189d1439ee329e95edee17ba192582f791`, code baseline `4c01182`, preceding hardening `2f207ae` and earlier baseline `89019e0`)  
-**Verified GitHub Actions CI Run:** [`#48108821014`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48108821014) (following closure run [`#48100319640`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48100319640): `G1/G2` `4m16s`, `G3` `3m53s`, `G4` `1m49s` w/ `set -o pipefail`)  
+**Verified Engineering Baseline Commit:** `d942ea24452cc76443f1d26990ca9754625fec06` (following `591091f`, closure commit `6f165e189d1439ee329e95edee17ba192582f791`, code baseline `4c01182`, `2f207ae`, and `89019e0`)  
+**Verified GitHub Actions CI Run:** [`#48116042683`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48116042683) (following [`#48108821014`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48108821014) and closure run [`#48100319640`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48100319640): `G1/G2` `4m16s`, `G3` `3m53s`, `G4` `1m49s` w/ `set -o pipefail`)  
 **Overall Project Status:** **ENGINEERING COMPLETED / CI STAGING PASSED / PERSISTENT STAGING PENDING / PRODUCTION `NO-GO`**
 
 ---
@@ -14,7 +14,7 @@
 | Decision Area | Formal Status | Summary & Empirical Basis |
 | :--- | :--- | :--- |
 | **1. Application Engineering** | **COMPLETED** | All `53+` D-16 tables/constraints, `92` API route handlers (`107` HTTP ops), `18/18` admin handlers enforcing `requireAdminCapability`, `18` UI pages, WASM/JS image sanitization (`@jsquash/png`, `jpeg-js`, `@jsquash/webp`), hardened OIDC/MFA/RBAC/CSRF/upload controls, and findings **F-01 through F-12** are implemented and verified. |
-| **2. CI Containerized Staging** | **PASSED** | Verified in [GitHub Actions Run `#48108821014`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48108821014) and closure Run [`#48100319640`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48100319640) across `G1/G2` (`36/36` unit/integration), `G3` (`11/11` PG16 + live container worker + `8/8` Playwright E2E), and `G4` (`5/5` live 5-service Compose tests + `19/19` live Postgres/Redis/S3/ClamAV workflow/adapter tests under `set -o pipefail`). |
+| **2. CI Containerized Staging** | **PASSED** | Verified in [GitHub Actions Run `#48116042683`](https://github.com/aabeowulf/diu-marketplace/actions/runs/48116042683) (`d942ea2`: `G1/G2`, `G3` `8 passed (13.7s)` E2E & `RUNNER_DB_QUERY`, `G4` Compose) alongside Run `#48108821014` and closure Run `#48100319640` (`36/36` unit/integration, `11/11` PG16, `5/5` + `19/19` live Docker workflow/adapter tests under `set -o pipefail`). |
 | **3. Persistent Institutional Staging** | **PENDING** | Empirically verified `0` GitHub Environments (`staging`/`production`), `HTTP 403` PAT permissions on Secrets/Variables, `NO_SSH_CONFIG`, zero cloud CLIs/accounts, and offline local Windows Docker Desktop Engine. Persistent Linux host, managed TLS PostgreSQL 16 + PITR, HA Redis (`rediss://`, `noeviction`), private S3/R2 buckets, ClamAV + `freshclam`, TLS SMTP relay, DNS/HTTPS ingress, and monitoring remain unprovisioned ([INSTITUTIONAL_STAGING_PROVISIONING.md](./INSTITUTIONAL_STAGING_PROVISIONING.md)). |
 | **4. Live DIU OIDC** | **NOT TESTED** | PKCE `S256`, JWKS rotation, strict claim verification (`iss`/`aud`/`azp`/`exp`/`nbf`/`nonce`), and production Redis fail-closed (`503`) guards **PASSED** against local/mocked keys. Live `sso.diu.edu.bd` authorization, callback, claim mapping, and student linking remain **NOT TESTED** pending **DIU IT Services** credentials (`EXT-01`). |
 | **5. Security Acceptance** | **CONDITIONAL** | Application code & runtime containers **PASSED** (`npm audit --omit=dev --omit=optional` `0` prod vulns; `F-01`–`F-12` verified; `verify:prod-env` exits `1` when `ALLOW_DEV_MFA_STUB='true'`; `18/18` admin handlers enforce `requireAdminCapability`; HTTPS `__Host-diu-session; Secure` verified in `G3`). Acceptance remains **CONDITIONAL** on live DIU IdP verification (`EXT-01`), real admin `totp_enc:v1:` enrollment with `ALLOW_DEV_MFA_STUB=false` (`EXT-03`), and repository admin verification of `main` branch protection (`EXT-04`). |
@@ -50,6 +50,11 @@ Complete requirement-by-requirement traceability (covering `REQ-CAT-01`, `REQ-AP
 - [DATABASE_AUDIT.md](./DATABASE_AUDIT.md) — PostgreSQL `16.16` migration, constraint, partial-index, outbox locking, & `EXPLAIN` verification
 - [API_AUDIT_MATRIX.csv](./API_AUDIT_MATRIX.csv) — Verified `107`-row API route & guard matrix (`0` drift)
 - [REMAINING_WORK_BACKLOG.md](./REMAINING_WORK_BACKLOG.md) — External/institutional action items (`EXT-01`–`EXT-07`, `OPS-01`)
+- [INSTITUTIONAL_ACTION_TRACKER.md](./INSTITUTIONAL_ACTION_TRACKER.md) — Authoritative external blocker tracker (`EXT-01`–`EXT-07`, `OPS-01`) & 9-decision ledger
+- [STAKEHOLDER_PROVISIONING_REQUESTS.md](./STAKEHOLDER_PROVISIONING_REQUESTS.md) — Formal DIU IT, Cloud Ops, Security Admin, Repo Admin, QA, Legal/Owner & SRE request specifications
+- [STAGING_ACCESS_AND_SECRETS_SETUP.md](./STAGING_ACCESS_AND_SECRETS_SETUP.md) — Complete staging GitHub Variables/Secrets & external Secret Manager inventory
+- [PERSISTENT_STAGING_EXECUTION_RUNBOOK.md](./PERSISTENT_STAGING_EXECUTION_RUNBOOK.md) — Phase D staging bootstrap, Phase E live DIU OIDC test & `EXT-07` drill runbook
+- [UAT_EXECUTION_PACKAGE.md](./UAT_EXECUTION_PACKAGE.md) — Phase F human UAT worksheet (`UAT-01`–`UAT-12`) & QA sign-off gate
 - [INSTITUTIONAL_STAGING_PROVISIONING.md](./INSTITUTIONAL_STAGING_PROVISIONING.md) — Staging secrets, managed infra & OIDC registration specification
 - [RELEASE_READINESS_REPORT.md](./RELEASE_READINESS_REPORT.md) — Release readiness determination & verification ledger
 
